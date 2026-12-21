@@ -48,7 +48,7 @@ type ThreadOpts = {
 }
 type DockOpts = {
 	counts: Counts, filter: model.Filter, scope_label: string?, ask: { status: string, msg: string? }?,
-	mode: "git" | "doc", read_only: boolean, confirm: Node?,
+	mode: "git" | "doc", read_only: boolean, confirm: Node?, agent_command: string?,
 }
 export type EmptyOpts = {
 	icon: string?, title: string, text: string?, action_label: string?, action_id: string?,
@@ -278,12 +278,18 @@ function M.thread_card(t: model.Thread, opts: ThreadOpts): Node
 	if t.waiting then table.insert(head, ui.span(" · waiting", "pending")) end
 	if t.outdated then table.insert(head, ui.span(" · outdated", "warning")) end
 	if t.unread > 0 then table.insert(head, ui.span(" · " .. t.unread .. " new", "accent")) end
+	local last_msg = t.messages[#t.messages]
 	local tools = { small("", "collapse" .. id, {
 		icon = if opts.collapsed then "chev-r" else "chev", title = if opts.collapsed then "Expand thread" else "Collapse thread",
 	}) }
 	if not opts.read_only then
 		if t.status == "open" then
-			table.insert(tools, small("Resolve", "resolve" .. id, { icon = "check" }))
+			local fixed = last_msg and last_msg.author == "agent" and last_msg.outcome == "fixed"
+			table.insert(tools, small("Resolve", "resolve" .. id, {
+				icon = "check",
+				tone = if fixed then "success" else nil,
+				variant = if fixed and opts.selected then "default" else "quiet",
+			}))
 		elseif t.status == "resolved" then
 			table.insert(tools, small("Reopen", "reopen" .. id, { icon = "repeat" }))
 		end
@@ -336,8 +342,7 @@ function M.thread_card(t: model.Thread, opts: ThreadOpts): Node
 			if t.status ~= "resolved" then
 				table.insert(actions, small("Reply", "reply" .. id, { keys = { "enter" } }))
 			end
-			local last = t.messages[#t.messages]
-			if last and last.draft then
+			if last_msg and last_msg.draft then
 				table.insert(actions, small("Edit", "edit" .. id, { icon = "pen" }))
 				table.insert(actions, small("Delete", "delete" .. id, { icon = "trash", keys = { "d" }, variant = "quiet" }))
 			end
@@ -563,6 +568,14 @@ function M.file_header(opts: FileHeaderOpts): Node
 	})
 end
 
+function M.pin_agent_url(pane: number, rv: string?, command: any): string
+	local cur = if type(command) == "string" then command else ""
+	local encoded = string.gsub(cur, "[^%w%-%._~]", function(c)
+		return string.format("%%%02X", string.byte(c))
+	end)
+	return "tern-review://pin?pane=" .. tostring(pane) .. "&rv=" .. (rv or "") .. "&cur=" .. encoded
+end
+
 function M.status_dock(opts: DockOpts): Node
 	local c = opts.counts
 	local function seg(key: string, text: string, tone: string?, icon: string?): Node
@@ -584,6 +597,16 @@ function M.status_dock(opts: DockOpts): Node
 			key = "ask", text = if failed and not opts.read_only then label .. " · Retry" else label,
 			side = "right", priority = 1, tone = if failed then "error" elseif ask.status == "sending" then "pending" else nil,
 			actions = if failed and not opts.read_only then { click = "retry_ask" } else nil,
+		}))
+	end
+	local command = opts.agent_command
+	if command and command ~= "" then
+		local executable = string.match(command, "%S+") or command
+		local short = string.match(executable, "([^/\\]+)$") or executable
+		table.insert(segs, ui.node("seg", {
+			key = "pinned-agent", icon = "terminal", text = "agent: " .. short,
+			side = "right", priority = 0, title = "Pinned agent: " .. command .. " (click to change)",
+			actions = if not opts.read_only then { click = "pin_agent" } else nil,
 		}))
 	end
 	local move = if opts.mode == "git" then "j/k move" else "j/k thread"

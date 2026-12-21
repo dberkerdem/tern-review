@@ -804,6 +804,7 @@ local function view(s: State, _cx: BlockCx): BlockView
 	end
 
 	local r = s.data.review
+	local agent_command = if r.agent_command ~= tern.json.null then r.agent_command else nil
 	local docs = s.data.documents or {}
 	local ro = read_only(s)
 	local colors = act.colors()
@@ -830,6 +831,8 @@ local function view(s: State, _cx: BlockCx): BlockView
 	if ro then
 		table.insert(menu_items, { id = "reopen", label = "Reopen review", icon = "repeat" })
 	else
+		local pinned = agent_command and agent_command ~= ""
+		table.insert(menu_items, { id = "pin_agent", label = if pinned then "Change pinned agent…" else "Pin agent…", icon = "terminal" })
 		table.insert(menu_items, { id = "review_comment", label = "Add review comment", icon = "message" })
 		table.insert(menu_items, { id = "approve", label = "Approve review", icon = "check" })
 		table.insert(menu_items, { id = "close_review", label = "Close review", icon = "x", danger = true })
@@ -1050,6 +1053,7 @@ local function view(s: State, _cx: BlockCx): BlockView
 			filter = s.filter,
 			ask = s.ask,
 			mode = "doc",
+			agent_command = agent_command,
 			read_only = ro,
 			confirm = confirm_node,
 		}),
@@ -1152,6 +1156,8 @@ local function event(s: State, ev: UiEvent, cx: BlockCx)
 			ask(s, val)
 		elseif name == "retry_ask" then
 			ask(s, s.last_ask_thread)
+		elseif name == "pin_agent" and s.data then
+			s.cx:open(ui_kit.pin_agent_url(s.cx.pane, s.rv, s.data.review.agent_command))
 		elseif name == "approve" and s.rv then
 			local counts = s.data and s.data.review.counts
 			if counts and counts.files_total > counts.files_viewed then

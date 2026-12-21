@@ -1105,6 +1105,7 @@ local function build_view(s: State): (any, string?, string?)
 	end
 
 	local review = s.data.review
+	local agent_command = if review.agent_command ~= tern.json.null then review.agent_command else nil
 	local commits: { any } = s.data.commits or {}
 	local working_files: { model.FileEntry } = s.data.working_files or {}
 	local files = active_files(s)
@@ -1218,6 +1219,8 @@ local function build_view(s: State): (any, string?, string?)
 	if ro then
 		table.insert(menu_items, { id = "reopen", label = "Reopen review", icon = "repeat" })
 	else
+		local pinned = agent_command and agent_command ~= ""
+		table.insert(menu_items, { id = "pin_agent", label = if pinned then "Change pinned agent…" else "Pin agent…", icon = "terminal" })
 		table.insert(menu_items, { id = "review_comment", label = "Add review comment", icon = "message" })
 		table.insert(menu_items, { id = "approve", label = "Approve review", icon = "check" })
 		table.insert(menu_items, { id = "close_review", label = "Close review", icon = "x", danger = true })
@@ -1314,6 +1317,19 @@ local function build_view(s: State): (any, string?, string?)
 			severity = comp.severity or "question",
 			show_severity = true,
 		})
+	end
+
+	local function inline_slot(key: string, child: Node): Node
+		return ui.node("col", { key = key, role = "trv-inline-slot" }, { child })
+	end
+
+	local function file_thread(t: model.Thread, file_id: string): Node
+		local slot = "slot-t-" .. t.id
+		return inline_slot(slot, make_thread(t, file_id .. "." .. slot))
+	end
+
+	local function file_composer(file_id: string, title: string, anchor_label: string): Node
+		return inline_slot("slot-pending", make_new_composer(file_id .. ".slot-pending", title, anchor_label))
 	end
 
 	-- Compact commit bar when in Commits scope with sidebar hidden
@@ -1429,10 +1445,6 @@ local function build_view(s: State): (any, string?, string?)
 		end
 
 		for fi, f in s.diff :: { any } do
-			local fkey = "f" .. tostring(fi)
-			local file_id = diff_parent_id .. "." .. fkey
-			track_reveal(fkey, file_id)
-
 			local fe = file_by_path[f.path]
 			local file_viewed = fe ~= nil and fe.viewed == true
 			local fadd, fdel = 0, 0
@@ -1446,25 +1458,30 @@ local function build_view(s: State): (any, string?, string?)
 			local folded = is_file_folded(s, f.path, file_viewed)
 			local old_path = if f.old_path and f.old_path ~= tern.json.null then f.old_path else nil
 
-			local file_kids: { Node } = {
-				ui_kit.file_header({
-					path = f.path,
-					old_path = old_path,
-					status = f.status,
-					additions = fadd,
-					deletions = fdel,
-					thread_count = ft_count,
-					viewed = file_viewed,
-					folded = folded,
-					foldable = true,
-					read_only = ro,
-					key = "fh-" .. tostring(fi),
-				}),
-			}
+			local header_key = "fh-" .. tostring(fi)
+			local header = ui_kit.file_header({
+				path = f.path,
+				old_path = old_path,
+				status = f.status,
+				additions = fadd,
+				deletions = fdel,
+				thread_count = ft_count,
+				viewed = file_viewed,
+				folded = folded,
+				foldable = true,
+				read_only = ro,
+				key = header_key,
+			})
 
 			if folded then
 				folded_paths[f.path] = true
+				track_reveal("f" .. tostring(fi), diff_parent_id .. "." .. header_key)
+				table.insert(diff_kids, header)
 			else
+				local section_key = "sec-" .. tostring(fi)
+				local file_id = diff_parent_id .. "." .. section_key
+				track_reveal("f" .. tostring(fi), file_id .. "." .. header_key)
+				local file_kids: { Node } = { header }
 				if model.is_media(f.path) then
 					local mp = media_pair(s, f, "m" .. tostring(fi))
 					if mp then
@@ -1473,10 +1490,10 @@ local function build_view(s: State): (any, string?, string?)
 				end
 
 				for _, t in (by_file[f.path] or {}) :: { model.Thread } do
-					table.insert(file_kids, make_thread(t, file_id))
+					table.insert(file_kids, file_thread(t, file_id))
 				end
 				if c and c.kind == "new" and c.path == f.path and c.from == nil then
-					table.insert(file_kids, make_new_composer(file_id, "New file comment", f.path))
+					table.insert(file_kids, file_composer(file_id, "New file comment", f.path))
 				end
 
 				local pending_rendered = false
@@ -1496,7 +1513,7 @@ local function build_view(s: State): (any, string?, string?)
 							if s.anchor ~= nil and s.anchor ~= s.cursor and idx == hi and not ro then
 								local r_path, r_side, r_from, r_to = selected_lines(s)
 								if r_path == f.path and r_from and r_to then
-									table.insert(file_kids, ui.node("row", {
+									local range_bar = ui.node("row", {
 										key = "range-bar",
 										role = "trv-range-bar",
 										justify = "between",
@@ -1519,7 +1536,8 @@ local function build_view(s: State): (any, string?, string?)
 												actions = { click = "clear_range" },
 											}),
 										}),
-									}))
+									})
+									table.insert(file_kids, inline_slot("slot-range-bar", range_bar))
 								end
 							end
 							local function attach_line(side: string, n: number?)
@@ -1527,11 +1545,11 @@ local function build_view(s: State): (any, string?, string?)
 									return
 								end
 								for _, t in (by_line[f.path .. "\0" .. side .. "\0" .. tostring(n)] or {}) :: { model.Thread } do
-									table.insert(file_kids, make_thread(t, file_id))
+									table.insert(file_kids, file_thread(t, file_id))
 								end
 								if c and c.kind == "new" and c.path == f.path and c.side == side and c.to == n and not pending_rendered then
 									pending_rendered = true
-									table.insert(file_kids, make_new_composer(
+									table.insert(file_kids, file_composer(
 										file_id,
 										"New comment",
 										model.format_anchor({ kind = "lines", path = c.path, side = c.side, line_start = c.from, line_end = c.to })
@@ -1557,22 +1575,21 @@ local function build_view(s: State): (any, string?, string?)
 							}))
 						else
 							for _, t in chunk.threads do
-								table.insert(file_kids, make_thread(t, file_id))
+								table.insert(file_kids, file_thread(t, file_id))
 							end
 						end
 					end
 					if c and c.kind == "new" and c.path == f.path and c.from ~= nil then
 						pending_rendered = true
-						table.insert(file_kids, make_new_composer(
+						table.insert(file_kids, file_composer(
 							file_id,
 							"New comment",
 							model.format_anchor({ kind = "lines", path = c.path, side = c.side, line_start = c.from, line_end = c.to })
 						))
 					end
 				end
+				table.insert(diff_kids, ui.node("col", { key = section_key, role = "trv-file-sec", gap = "none" }, file_kids))
 			end
-
-			table.insert(diff_kids, ui.node("col", { key = fkey, gap = "xs" }, file_kids))
 		end
 	end
 
@@ -1700,6 +1717,7 @@ local function build_view(s: State): (any, string?, string?)
 			scope_label = scope_label,
 			ask = s.ask,
 			mode = "git",
+			agent_command = agent_command,
 			read_only = ro,
 			confirm = confirm_node,
 		}),
@@ -1891,6 +1909,8 @@ local function event(s: State, ev: any, cx: BlockCx)
 		s.compose = nil
 	elseif name == "retry_ask" then
 		ask(s, nil)
+	elseif name == "pin_agent" and s.data then
+		s.cx:open(ui_kit.pin_agent_url(s.cx.pane, s.rv, s.data.review.agent_command))
 	elseif name == "approve" and s.rv and s.data then
 		local counts = view_counts(s, active_files(s))
 		if counts.files_viewed < counts.files_total then

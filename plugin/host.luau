@@ -42,6 +42,35 @@ tern.on("message", function(ev, cx)
 	elseif op == "resolve" then
 		shared.resolve_open(data.pointer, ev)
 		return nil
+	elseif op == "pin_info" then
+		local e = shared.entry(data.pane)
+		local rv = e and e.rv
+		if not rv then
+			return { error = "not a review block" }
+		end
+		trv.run({ "review", "show", rv }, nil, function(out, err)
+			if err then
+				ev:reply({ error = err.error })
+				return
+			end
+			local cur = out.review.agent_command
+			ev:reply({ rv = rv, cur = if type(cur) == "string" then cur else "" } :: any)
+		end)
+		return nil
+	elseif op == "pin" then
+		local rv = data.rv
+		if data.pane then
+			local e = shared.entry(data.pane)
+			if not e or e.rv ~= rv then
+				return { error = "not the active review in this pane" }
+			end
+		end
+		local cmd = tostring(data.command or ""):match("^%s*(.-)%s*$") or ""
+		local args = if cmd == "" then { "review", "pin", rv, "--clear" } else { "review", "pin", rv, "--command", cmd }
+		trv.run(args, nil, function(_, err)
+			ev:reply((if err then { error = err.error } else { ok = true }) :: any)
+		end)
+		return nil
 	elseif op == "ref" or op == "files" or op == "goto_file" or op == "close" then
 		local e = shared.entry(data.pane)
 		if not e then

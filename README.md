@@ -65,6 +65,7 @@ Document review comes first; code review second.
 - Colors: blocking red, question amber, nit gray, resolved green. Agent threads are underlined, yours are highlighted, and every mark has a badge (`c2 · agent · blocking`). Change them in `config.toml` under `[colors]`.
 - Native Tern controls (supporting both Light and Dark themes) put the combined branch diff default, scope/filter tabs, diff options, and one primary action at the top, with agent delivery status, confirmation strips, and key hints at the bottom.
 - Press `b` to toggle the **Files | Threads** sidebar in code or document reviews, even for a single document. Click a thread to jump to its file and line, switching commits if needed.
+- Each file has one frame around its header, content or diff, and inline comments. Fold the file to show just the header.
 - In code reviews, `z` or **Diff Options** folds or expands all files. Click **Open** in a file header to open Tern's editor at the first changed line.
 - The resizable file tree shows line counts, viewed checks, and thread badges. Viewed files fold automatically (advancing to the next unviewed file) and unfold on click or when their diff changes.
 - Each thread card has Resolve/Reopen, Ask and Collapse buttons; the keys do the same.
@@ -81,7 +82,7 @@ Document review comes first; code review second.
 - ⇧⌘F searches the reviewed repo.
 - Open a review from the palette, a shortcut, or `tern open <repo>/.tern-review/rv_42.review` from any script.
 - Start a code review from the palette (⌘K, "Review: start code review"): it compares the focused pane's branch with the default base, asks for a base when there is none, and reuses an open review of that branch.
-- Questions go to the agent working in the repo, or to an agent command you pin with `trv review pin rv_42 --command my-agent`.
+- Questions go to the agent working in the repo by default. To pin a command for this review, choose **Pin agent…** in **Diff Options** or **View**, use **Review: pin agent...** in the palette, or run `trv review pin rv_42 --command my-agent`. The dock shows the pinned agent. Submit an empty command to clear the pin.
 - Annotate any Markdown file right after opening it in Tern: select text (or not) and press **⌃⌥⌘C**. The first comment creates the review; just reading writes nothing.
 - **⌥⌘R** ("Review this file") opens the inline review beside the file, creating it if needed.
 - Want every Markdown file to open in the review view? `trv config set review.open_markdown true` (off by default). Press `o` there to get Tern's editor.

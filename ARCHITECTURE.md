@@ -97,16 +97,18 @@ No `[ui.*]` entry: a package with any UI entry mounts a UI bundle for every one 
 
 Block kinds are always written fully qualified: `tern-review.review-doc`, `tern-review.review-git`. Block `args` are strings: `{review_file}`.
 
-Both blocks set `font = "sans"` for Tern's Geist Sans chrome and use monospace for code, SHAs, counts, and keys, adapting to both Light and Dark themes via Tern theme tokens. `lib/ui_kit.luau` provides a header with one primary action (`Send round (N)` when there are drafts, otherwise `Approve`), a `Diff Options` / `View` menu (including review comments, Approve, and Close), filter tabs, native thread cards, an overlay for help, and four designed view states (shimmer loading, empty, error, and ready). The bottom `dock` uses `status` and `seg` for live agent delivery status, key hints, and inline confirmation strips (when approving with unviewed files remaining or closing without approval).
+Both blocks set `font = "sans"` for Tern's Geist Sans chrome and use monospace for code, SHAs, counts, and keys, adapting to both Light and Dark themes via Tern theme tokens. `lib/ui_kit.luau` provides a header with one primary action (`Send round (N)` when there are drafts, otherwise `Approve`), a `Diff Options` / `View` menu (including review comments, `Pin agent…`, Approve, and Close), filter tabs, native thread cards, an overlay for help, and four designed view states (shimmer loading, empty, error, and ready). The bottom `dock` uses `status` and `seg` for the pinned agent, live agent delivery status, key hints, and inline confirmation strips (when approving with unviewed files remaining or closing without approval).
+
+Each expanded file shares one frame across its header, document or diff, and inset thread cards and composers. A folded file shows only the header.
 
 | Part | Runs in | Responsibilities |
 |---|---|---|
 | `review-doc` block | Host: `tern.block.define` with `view` | Renders each top-level Markdown block with `md` and places thread cards directly below the block containing their quote. Each card has an inline `editor` for replies. Resolved threads start collapsed. File and review comments sit at the top. The window applies highlights with `cx.session:annotate` (section 8.1). |
 | `review-git` block | Host: `tern.block.define` with `view` | Shows the combined branch diff by default, with segmented scope tabs (`All changes \| Working tree \| Commits`, plus Since last look). The Diff/View Options menu switches display modes. The CLI supplies the file list and diff hunks via `review show --combined`, `--working-tree`, or `--sha` (CLI.md section 8). |
 | Watcher manager | Host | Counts open review blocks in `init` and `unmount`; starts `trv watch` on the first, sends `watch` / `unwatch`, closes stdin after the last. |
-| CLI runner | Host | `tern.process.run({cli, ...}, {stdin = json})` with no shell; free text always travels in stdin, never in argv. Errors become toasts. |
+| CLI runner | Host | `tern.process.run` with no shell. Message bodies travel in stdin; a pinned command is a single argument to `--command`. Errors become toasts. |
 | Routes | Window | `tern.route.open` for `*.review` pointer files (section 7.1), and for `*.md` files only when `review.open_markdown` is on (section 7.3). `tern.route.link` for `tern-review://` links from review blocks (section 6). |
-| Commands | Window | "Review: comment" (⌃⌥⌘C) and "Review: this file" (⌥⌘R), both on the focused file block (section 7.3). Palette: "Review: start code review" (`trv review create --reuse` in the focused pane's folder; asks for a base when `trv` has none), "Review: open..." (picker of reviews for the focused pane's checkout, from `trv review list`), "Review: close", "Review: copy thread reference". |
+| Commands | Window | "Review: comment" (⌃⌥⌘C) and "Review: this file" (⌥⌘R), both on the focused file block (section 7.3). Palette: "Review: start code review" (`trv review create --reuse` in the focused pane's folder; asks for a base when `trv` has none), "Review: open..." (picker of reviews for the focused pane's checkout, from `trv review list`), "Review: pin agent...", "Review: close", "Review: copy thread reference". |
 | Overrides | Window | `open_file` (⌘P and ⌘O) in any review block (section 7.6). |
 | Agent asks & highlights | Window | Picks the agent and calls `cx.agents:ask` (section 6). Applies `review-doc` highlights with `cx.session:annotate`, handles highlight clicks (`annotation` event), and reads `cx.session:selection()` on `c` (section 7.3b). |
 
@@ -450,6 +452,8 @@ Rules:
   - The host answered the claim, but no `asked` with `ok = true` arrives within 10 s of that answer: "not delivered".
 - **No double asks.** While an ask id for the same round or thread is in flight, `a` does not mint a new one. A retry after a failure mints a new id.
 - **Busy agents.** From Tern source (`plugins/ops/agents.rs` `submit`): terminal agents get the prompt typed when ready; when input is not ready Tern holds one pending prompt and delivers it later; a second ask while one is pending fails with "agent already has a pending prompt". Since every ask says "answer the waiting threads", that error is treated as success.
+
+`Pin agent…` and the palette command `Review: pin agent...` open the same prompt with the current command. An empty submission clears the pin; Esc leaves it unchanged. The review watcher refreshes the dock.
 
 Picking the agent (TERN-7, TERN-10):
 1. **Pinned command** (`review.agent_command` is set via `--agent-command` or `trv review pin RV --command CMD`): check `cx.agents:list()` for a Tern agent pane running that `command`. If found, ask it with `cx.agents:ask`. Otherwise start it with `cx.agents:start({prompt, cwd = review.root, command = review.agent_command})`.

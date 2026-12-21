@@ -184,6 +184,29 @@ local function deliver(cx: WindowCx, ask_id: string, answer: any)
 	end
 end
 
+local function prompt_pin(cx: WindowCx, pane: number, rv: string, cur: string)
+	cx:prompt({
+		placeholder = "Agent command (leave empty to use default)",
+		value = cur,
+		icon = "terminal",
+		action = "pin agent",
+	}):next(function(text, _, cx2)
+		if not cx2 or type(text) ~= "string" then
+			return
+		end
+		send(cx2, { op = "pin", pane = pane, rv = rv, command = text }):next(function(answer, err, cx3)
+			if not cx3 then
+				return
+			end
+			if err or not answer or answer.error then
+				cx3:toast("error", "Cannot update agent pin", err or (answer and answer.error))
+			else
+				cx3:toast("info", if text:find("%S") then "Pinned agent updated" else "Agent pin cleared")
+			end
+		end)
+	end)
+end
+
 -- ---------- links ----------
 
 local function sync_notes(cx: WindowCx, pane: number)
@@ -226,6 +249,11 @@ tern.route.link(function(link, cx)
 					deliver(cx2, ask_id, answer)
 				end
 			end)
+		end
+	elseif op == "pin" and p.rv then
+		local pane = tonumber(p.pane)
+		if pane and pane == link.pane and review_kind(cx, pane) then
+			prompt_pin(cx, pane, p.rv, decode(p.cur or ""))
 		end
 	elseif op == "selection" and p.token then
 		local pane = tonumber(p.pane)
@@ -442,6 +470,31 @@ local function focused_review(cx: WindowCx): number?
 	end
 	return nil
 end
+
+tern.command({
+	id = "pin-agent",
+	title = "Review: pin agent...",
+	icon = "terminal",
+	available = function(cx)
+		return focused_review(cx) ~= nil
+	end,
+	run = function(cx)
+		local pane = focused_review(cx)
+		if not pane then
+			return
+		end
+		send(cx, { op = "pin_info", pane = pane }):next(function(answer, err, cx2)
+			if not cx2 then
+				return
+			end
+			if err or not answer or answer.error then
+				cx2:toast("error", "Cannot read agent pin", err or (answer and answer.error))
+				return
+			end
+			prompt_pin(cx2, pane, answer.rv, answer.cur or "")
+		end)
+	end,
+})
 
 tern.command({
 	id = "close",
