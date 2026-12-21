@@ -33,6 +33,7 @@ type HeaderOpts = {
 }
 
 type TreeOpts = { active_path: string?, open_dirs: { [string]: boolean }, key: string?, parent_id: string? }
+type ThreadListOpts = { selected: string?, colors: { [string]: string }, key: string?, parent_id: string? }
 type ComposerOpts = {
 	title: string, anchor_label: string, text: string, severity: string?, show_severity: boolean, key: string?,
 }
@@ -158,6 +159,16 @@ function M.filter_tabs(active: model.Filter, counts: { all: number, open: number
 	return ui.node("tabs", { key = "filter", variant = "segmented", active = active, items = items })
 end
 
+function M.sidebar_tabs(active: "files" | "threads", file_count: number, thread_count: number): Node
+	return ui.node("tabs", {
+		key = "side-tab", variant = "segmented", active = active,
+		items = {
+			{ id = "files", label = "Files", badge = tostring(file_count) },
+			{ id = "threads", label = "Threads", badge = tostring(thread_count) },
+		},
+	})
+end
+
 local function thread_badges(f: model.TreeFolder, spans: { Span })
 	local sep = if #spans == 0 then "" else " "
 	if f.blocking_threads > 0 then
@@ -218,14 +229,15 @@ function M.composer_card(opts: ComposerOpts): Node
 		for _, severity in model.SEVERITIES do
 			table.insert(items, { id = severity, label = severity })
 		end
-		table.insert(children, ui.node("tabs", { key = "severity", variant = "segmented", items = items, active = opts.severity or "question", title = "Cycle severity (t)" }))
+		table.insert(children, ui.node("tabs", { key = "severity", variant = "segmented", items = items, active = opts.severity or "question", title = "Cycle severity (Tab)" }))
 	end
 	table.insert(children, ui.node("editor", {
 		key = "field", text = opts.text, cursor = model.utf16_len(opts.text), maxLines = 8,
 		placeholder = "Write feedback… (Enter saves draft, ⇧Enter newline, Esc cancels)",
 	}))
+	local hint = if opts.show_severity then "Enter save · ⇧Enter newline · Tab severity · Esc cancel" else "Enter save · ⇧Enter newline · Esc cancel"
 	table.insert(children, ui.node("row", { justify = "between", align = "center", gap = "sm", wrap = true }, {
-		ui.text({ ui.span("Enter save · ⇧Enter newline · Esc cancel", "muted") }),
+		ui.text({ ui.span(hint, "muted") }),
 		toolbar({ small("Cancel", "cancel_compose"), small("Save draft", "save_compose", { variant = "primary", keys = { "enter" } }) }),
 	}))
 	return ui.card(opts.title, children, { key = opts.key or "compose", tone = "accent", icon = "pen", meta = opts.anchor_label })
@@ -416,6 +428,38 @@ function M.empty_state(opts: EmptyOpts): Node
 		frame = opts.frame,
 		tone = opts.tone,
 	}, kids)
+end
+
+function M.thread_list(threads: { model.Thread }, opts: ThreadListOpts): Node
+	if #threads == 0 then
+		return M.empty_state({
+			variant = "inline", icon = "message", title = "No threads", text = "Select lines and press c to comment.",
+		})
+	end
+	local key = opts.key or "threads"
+	local items: { Node } = {}
+	for _, t in threads do
+		local label: { Span } = {
+			ui.span(t.id, "strong mono"),
+			ui.span(" · " .. t.severity, model.tone(t, opts.colors)),
+		}
+		if t.unread > 0 then
+			table.insert(label, ui.span(" · new", "accent"))
+		elseif t.status == "draft" then
+			table.insert(label, ui.span(" · draft", "muted"))
+		elseif t.status == "resolved" then
+			table.insert(label, ui.span(" · ✓", "success"))
+		end
+		table.insert(items, ui.node("item", {
+			key = "thread:" .. t.id,
+			icon = if t.author == "agent" then "sparkle" else "message",
+			label = label,
+			value = { ui.span(model.short_location(t.anchor), "muted mono") },
+			title = (t.anchor.path or "review") .. " · " .. model.summary(t),
+		}))
+	end
+	local selected = if opts.selected then (opts.parent_id or "main") .. "." .. key .. ".thread:" .. opts.selected else nil
+	return ui.node("list", { key = key, selected = selected }, items)
 end
 
 function M.ready_banner(action_id: string): Node

@@ -1,0 +1,29 @@
+# With no commits ahead of main, the review opens on the working tree.
+! git checkout -qb wt-only main
+! printf 'Draft design\nUncommitted change\n' > design.md && git show HEAD:design.md >> design.md
+! printf 'pub fn x() {}\npub fn y() {}\npub fn z() {}\n' > untracked.rs
+! "$TRV" review create --base main --title "wt test" >/dev/null
+! tern open "$PWD/.tern-review/rv_3.review" && sleep 1.5
+plugins expect "wt test"
+plugins expect "untracked.rs"
+plugins expect "Uncommitted change"
+key j
+key c
+type "uncommitted note"
+key Enter
+! sleep 1.5 && "$TRV" --as reviewer thread list rv_3 | jq -e '.threads[] | select(.anchor.sha == null and .anchor.path == "design.md" and .anchor.quote == "Uncommitted change" and .messages[0].body == "uncommitted note")' >/dev/null
+# The next comment must land on the untracked file without moving the cursor.
+key v
+! sleep 1.5 && "$TRV" --as reviewer viewed list rv_3 | jq -e '.marks[] | select(.path == "design.md" and .sha == "working-tree" and .viewed == true)' >/dev/null
+key c
+type "untracked note"
+key Enter
+! sleep 1.5 && "$TRV" --as reviewer thread list rv_3 | jq -e '.threads[] | select(.anchor.path == "untracked.rs" and .anchor.quote == "pub fn x() {}" and .messages[0].body == "untracked note")' >/dev/null
+plugins expect "pub fn y() {}"
+key z
+plugins expect "untracked.rs"
+! tern ctl --control "${TERN_CONFIG_DIR%/tern}/ctl.sock" 'plugins expect "pub fn y() {}"' 2>&1 | grep -q '"ok":false'
+key z
+plugins expect "pub fn y() {}"
+plugins expect "Uncommitted change"
+! git restore -- design.md && rm untracked.rs && git checkout -q main

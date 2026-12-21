@@ -141,6 +141,8 @@ do
 	eq(has(git, "[ / ]"), true, "git has commit keys")
 	eq(has(doc, "b"), true, "doc has sidebar toggle key")
 	eq(has(git, "b"), true, "git has sidebar toggle key")
+	eq(has(git, "z"), true, "git has fold all files key")
+	eq(has(doc, "z"), false, "doc has no fold all files key")
 	eq(has(doc, "u"), true, "doc has next unviewed file key")
 	eq(has(git, "u"), true, "git has next unviewed file key")
 	eq(has(doc, "h / ?"), true, "help key listed")
@@ -297,6 +299,13 @@ do
 	eq(model.count_other_scope_threads(threads, "combined"), 2, "all commit-specific threads counted as other scope")
 	eq(model.count_other_scope_threads(threads, "commits", "abcd"), 2, "shared file and other commits are not combined-only")
 end
+
+eq(model.short_location({ kind = "review" }), "review", "review location")
+eq(model.short_location({ kind = "file", path = "src/main.rs" }), "main.rs (file)", "file location")
+eq(model.short_location({ kind = "lines", path = "parser.rs", line_start = 2 }), "parser.rs:2", "single line location")
+eq(model.short_location({ kind = "lines", path = "src/parser.rs", line_start = 2, line_end = 2 }), "parser.rs:2", "equal line endpoints")
+eq(model.short_location({ kind = "lines", path = "src/parser.rs", line_start = 2, line_end = 4 }), "parser.rs:2–4", "line range location")
+eq(model.short_location({ kind = "text", path = "docs/guide/Start.md" }), "Start.md", "nested text location")
 
 eq(model.format_anchor({ kind = "lines", line_start = 10, line_end = 14, side = "new" }), "lines 10–14 (new)", "line range label")
 eq(model.format_anchor({ kind = "lines", line_start = 7, side = "old" }), "line 7 (old)", "single line label")

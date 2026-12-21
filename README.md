@@ -54,7 +54,7 @@ Document review comes first; code review second.
 ### Threads with the agent
 
 - Every reviewer comment and every agent thread has a short id (`c1`, `c2`, ...).
-- Write several comments as drafts, then send them as one round. Or ask about one thread right away.
+- Press `Tab` while writing a new thread to cycle severity (`question`, `nit`, `blocking`). Save several comments as drafts and send them as one round, or ask about one thread right away.
 - The agent answers each thread with `fixed` (changed the code or doc), `pushback` (disagrees, says why) or `question`.
 - You reply, resolve, or reopen. Only you resolve; agents reply.
 - When the code or text moves, threads follow it. A thread whose text is gone is marked outdated.
@@ -64,7 +64,9 @@ Document review comes first; code review second.
 
 - Colors: blocking red, question amber, nit gray, resolved green. Agent threads are underlined, yours are highlighted, and every mark has a badge (`c2 · agent · blocking`). Change them in `config.toml` under `[colors]`.
 - Native Tern controls (supporting both Light and Dark themes) put the combined branch diff default, scope/filter tabs, diff options, and one primary action at the top, with agent delivery status, confirmation strips, and key hints at the bottom.
-- A collapsible, resizable file tree (`b` to toggle) uses Material file/folder icons and shows line counts, viewed checks, and thread badges. Viewed files fold automatically (advancing to the next unviewed file) and unfold on click or when their diff changes.
+- Press `b` to toggle the **Files | Threads** sidebar in code or document reviews, even for a single document. Click a thread to jump to its file and line, switching commits if needed.
+- In code reviews, `z` or **Diff Options** folds or expands all files. Click **Open** in a file header to open Tern's editor at the first changed line.
+- The resizable file tree shows line counts, viewed checks, and thread badges. Viewed files fold automatically (advancing to the next unviewed file) and unfold on click or when their diff changes.
 - Each thread card has Resolve/Reopen, Ask and Collapse buttons; the keys do the same.
 - Inline thread cards directly under the text they belong to (resolved threads start collapsed); plain keys: `j`/`k` move (threads in docs, line cursor in diffs, with a clickable `+` button on the cursor line), `⇧↑`/`⇧↓` extend line selection in diffs, `n`/`N` next/previous agent thread or unread agent reply across files and commits (with header buttons, an `agent 3/11` counter, and an unread badge), `x`/`X` collapse/expand one or all threads, `J`/`K` files, `u` next unviewed file, `b` toggle sidebar, `[`/`]` commits, `c` comment on selection, `Enter` focus reply field (`Enter` or `Esc` with text saves a draft; `⇧Enter` new line; `d` deletes a draft), `t` cycle severity (new comments start as `question`), `r`/`R` resolve/reopen, `a` ask agent, `o` open in editor, `y` copy ref, `f` filter (`all`, `agent`, `open`, `blocking`), `v` mark viewed, `s` send round, `h`/`?` help popup.
 - Mark a file viewed; the mark clears if the file changes.

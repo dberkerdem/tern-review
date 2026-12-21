@@ -42,7 +42,8 @@ export type State = {
 	open: { [string]: boolean },
 	all_collapsed: boolean,
 	filter: model.Filter,
-	sidebar: boolean,
+	sidebar_override: boolean?,
+	side_tab: "files" | "threads",
 	split_sizes: { number },
 	open_dirs: { [string]: boolean },
 	help: boolean,
@@ -98,7 +99,10 @@ local function read_only(s: State): boolean
 end
 
 local function has_sidebar(s: State): boolean
-	return s.data ~= nil and s.data.documents ~= nil and #s.data.documents > 1 and s.sidebar
+	if s.sidebar_override ~= nil then
+		return s.sidebar_override
+	end
+	return s.data ~= nil and s.data.documents ~= nil and #s.data.documents > 1
 end
 
 local function body_prefix(s: State): string
@@ -601,8 +605,18 @@ local function step_file(s: State, dir: number)
 	s.reveal = "h" .. tostring(next_i)
 end
 
+local function toggle_sidebar(s: State)
+	s.sidebar_override = not has_sidebar(s)
+	if s.sidebar_override and s.data and s.data.documents and #s.data.documents == 1 then
+		s.side_tab = "threads"
+	end
+	sync_notes(s)
+end
+
 local function key(s: State, k: Key, cx: BlockCx): boolean?
-	if s.compose and s.compose.kind == "new" and (k.ctrl or k.alt) and k.name == "t" then
+	local cycle_severity = (k.name == "tab" and not k.ctrl and not k.meta and not k.alt)
+		or (k.name == "t" and (k.ctrl or k.alt))
+	if s.compose and s.compose.kind == "new" and cycle_severity then
 		s.compose.severity = model.next_severity(s.compose.severity or "question")
 		return true
 	end
@@ -669,9 +683,8 @@ local function key(s: State, k: Key, cx: BlockCx): boolean?
 		s.open = {}
 	elseif ch == "f" then
 		verb(s, "filter")
-	elseif ch == "b" and s.data and s.data.documents and #s.data.documents > 1 then
-		s.sidebar = not s.sidebar
-		sync_notes(s)
+	elseif ch == "b" and s.data and s.data.documents then
+		toggle_sidebar(s)
 	elseif ch == "h" or ch == "?" then
 		s.help = true
 	elseif ch == "y" then
@@ -837,23 +850,18 @@ local function view(s: State, _cx: BlockCx): BlockView
 		sending = s.ask ~= nil and s.ask.status == "sending",
 	})
 
-	local bar_left: { Node } = {}
-	local filter_text = " · filter: " .. model.FILTER_LABELS[s.filter]
-	if #docs > 1 then
-		table.insert(bar_left, ui.button("", {
-			icon = "sidebar", size = "sm", variant = "quiet", on = s.sidebar,
-			title = "Toggle files sidebar", actions = { click = "toggle_sidebar" },
-		}))
-		table.insert(bar_left, ui.text({
+	local show_sidebar = has_sidebar(s)
+	local path_text = if #docs > 1 then " · " .. (current_path(s) or "Review") else ""
+	local bar_left: { Node } = {
+		ui.button("", {
+			icon = "sidebar", size = "sm", variant = "quiet", on = show_sidebar,
+			title = "Toggle outline sidebar (b)", actions = { click = "toggle_sidebar" },
+		}),
+		ui.text({
 			ui.span(r.id, "muted mono"),
-			ui.span(" · " .. (current_path(s) or "Review") .. filter_text, "muted"),
-		}))
-	else
-		table.insert(bar_left, ui.text({
-			ui.span(r.id, "muted mono"),
-			ui.span(filter_text, "muted"),
-		}))
-	end
+			ui.span(path_text .. " · filter: " .. model.FILTER_LABELS[s.filter], "muted"),
+		}),
+	}
 	if r.orphaned then
 		table.insert(bar_left, ui.badge("orphaned", "warning"))
 	end
@@ -868,9 +876,16 @@ local function view(s: State, _cx: BlockCx): BlockView
 	local by_file: { [string]: { model.Thread } } = {}
 	local doc_counts: { [string]: number } = {}
 	local visible_count = 0
+	local visible_threads: { model.Thread }? = nil
+	if show_sidebar and (#docs == 1 or s.side_tab == "threads") then
+		visible_threads = if s.filter == "all" then ord else {}
+	end
 	for _, t in ord do
 		if model.visible(t, s.filter) then
 			visible_count += 1
+			if visible_threads and visible_threads ~= ord then
+				table.insert(visible_threads, t)
+			end
 			local a = t.anchor
 			if a.path then
 				doc_counts[a.path] = (doc_counts[a.path] or 0) + 1
@@ -970,22 +985,31 @@ local function view(s: State, _cx: BlockCx): BlockView
 	if s.err then
 		table.insert(main_nodes, ui_kit.error_state("Could not load review", s.err, "refresh"))
 	end
-	if has_sidebar(s) then
-		local entries: { model.FileEntry } = {}
-		for _, d in docs do
-			table.insert(entries, { path = d.path, viewed = d.viewed == true })
-		end
-		local folders = model.build_file_tree(entries, threads(s), s.filter)
-		ensure_open_dirs(folders, s.open_dirs)
-		local doc_sidebar = ui.node("col", { key = "side", gap = "xs" }, {
-			ui_kit.viewed_meter(r.counts.files_viewed, r.counts.files_total, "next_unviewed"),
-			ui_kit.file_tree(folders, {
+	if show_sidebar then
+		local side: { Node } = {
+			if #docs > 1 then ui_kit.sidebar_tabs(s.side_tab, #docs, visible_count)
+			else ui.text({ ui.span("Threads", "muted") }),
+		}
+		if visible_threads then
+			table.insert(side, ui_kit.thread_list(visible_threads, {
+				selected = s.sel, colors = colors, key = "threads", parent_id = "main.split.side",
+			}))
+		else
+			local entries: { model.FileEntry } = {}
+			for _, d in docs do
+				table.insert(entries, { path = d.path, viewed = d.viewed == true })
+			end
+			local folders = model.build_file_tree(entries, threads(s), s.filter)
+			ensure_open_dirs(folders, s.open_dirs)
+			table.insert(side, ui_kit.viewed_meter(r.counts.files_viewed, r.counts.files_total, "next_unviewed"))
+			table.insert(side, ui_kit.file_tree(folders, {
 				active_path = current_path(s),
 				open_dirs = s.open_dirs,
 				key = "files",
 				parent_id = "main.split.side",
-			}),
-		})
+			}))
+		end
+		local doc_sidebar = ui.node("col", { key = "side", gap = "xs" }, side)
 		table.insert(main_nodes, ui.node("split", {
 			key = "split", sizes = s.split_sizes, min = { "18ch", "40ch" }, variant = "hairline",
 		}, { doc_sidebar, doc_body }))
@@ -1050,6 +1074,16 @@ local function event(s: State, ev: UiEvent, cx: BlockCx)
 			if s.compose and s.compose.kind == "new" and type(ev.item) == "string" then
 				s.compose.severity = ev.item
 			end
+		elseif string.match(id, "%.side%-tab$") then
+			if ev.item == "files" or ev.item == "threads" then
+				s.side_tab = ev.item
+			end
+		elseif string.match(id, "%.threads$") and type(ev.item) == "string" then
+			local tid = string.match(ev.item, "thread:(.+)$")
+			if tid then
+				s.open[tid] = true
+				select(s, tid, true)
+			end
 		elseif string.match(id, "%.files$") and type(ev.item) == "string" then
 			local item: string = ev.item
 			local dir_path = string.match(item, "dir:(.+)$")
@@ -1074,8 +1108,7 @@ local function event(s: State, ev: UiEvent, cx: BlockCx)
 			return
 		end
 		if name == "toggle_sidebar" then
-			s.sidebar = not s.sidebar
-			sync_notes(s)
+			toggle_sidebar(s)
 			return
 		elseif name == "filter_all" then
 			s.filter = "all"
@@ -1156,11 +1189,15 @@ function M.define()
 		font = "sans",
 		init = function(cx, args, saved)
 			local arg = args[1] or ""
-			local sidebar = true
+			local sidebar_override: boolean? = nil
+			local side_tab: "files" | "threads" = "files"
 			local split_sizes = { 0.24, 0.76 }
 			if type(saved) == "table" then
-				if type(saved.sidebar) == "boolean" then
-					sidebar = saved.sidebar
+				if saved.side_tab == "threads" then
+					side_tab = "threads"
+				end
+				if saved.sidebar == false or (saved.side_tab ~= nil and saved.sidebar == true) then
+					sidebar_override = saved.sidebar
 				end
 				if type(saved.split_sizes) == "table" and type(saved.split_sizes[1]) == "number" and type(saved.split_sizes[2]) == "number" then
 					split_sizes = { saved.split_sizes[1], saved.split_sizes[2] }
@@ -1183,7 +1220,8 @@ function M.define()
 				open = {},
 				all_collapsed = false,
 				filter = "all",
-				sidebar = sidebar,
+				sidebar_override = sidebar_override,
+				side_tab = side_tab,
 				split_sizes = split_sizes,
 				open_dirs = {},
 				help = false,
@@ -1260,7 +1298,8 @@ function M.define()
 		end,
 		save = function(s)
 			return {
-				sidebar = s.sidebar,
+				sidebar = s.sidebar_override,
+				side_tab = s.side_tab,
 				split_sizes = s.split_sizes,
 			}
 		end,

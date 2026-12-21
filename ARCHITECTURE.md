@@ -110,7 +110,9 @@ Both blocks set `font = "sans"` for Tern's Geist Sans chrome and use monospace f
 | Overrides | Window | `open_file` (⌘P and ⌘O) in any review block (section 7.6). |
 | Agent asks & highlights | Window | Picks the agent and calls `cx.agents:ask` (section 6). Applies `review-doc` highlights with `cx.session:annotate`, handles highlight clicks (`annotation` event), and reads `cx.session:selection()` on `c` (section 7.3b). |
 
-The code review body uses a resizable, collapsible `split` (`b` to toggle) with a native `tree` sidebar. The file tree and file headers use Tern's bundled Material file/folder icons (`mi-*`). The tree shows `+N/-M`, viewed checks, open and unread thread badges, and a next-unviewed button (`u`). The block saves the sidebar layout in `save()`. Viewed files fold in the diff (and marking a file viewed with `v` auto-advances to the next unviewed file when auto-fold is enabled) and unfold on click or when their diff changes.
+Both blocks use a resizable `split` with a **Files | Threads** sidebar. `b` toggles it even in a single-file document review. Files uses a native `tree`; Threads uses `ui_kit.thread_list`. Clicking a thread jumps to its anchor, switching file and commit as needed.
+
+Code reviews open in Working tree when there are local changes and no commits ahead of the base. The file tree and headers use Tern's bundled Material file/folder icons (`mi-*`). The tree shows `+N/-M`, viewed checks, open and unread thread badges, and a next-unviewed button (`u`). The block saves the sidebar layout in `save()`. With auto-fold enabled, `v` folds the viewed file and advances to the next unviewed file. Viewed files unfold on click or when their diff changes. `z` or Diff Options folds or expands all files. `Open` in a file header opens Tern's editor at the first changed line.
 
 Unified mode uses one interactive `text` node per diff line with native primary-ink typography styled via Tern theme tokens in `review.css`, word-level emphasis on paired modified lines (`model.word_diff`), and a clickable `+` comment affordance on the single focused cursor line. Split mode uses native `diff` nodes with `mode = "split"`. Chunks end at lines with threads so cards can appear directly below those lines without losing native syntax highlighting. Since last look uses the `last_look..head` range when available; closing the block records the newest commit with `trv review seen`.
 
@@ -599,7 +601,7 @@ Inline-thread layout and interaction:
 - **Card buttons (TERN-19)**: each card header has `Resolve` (or `Reopen` when resolved), `Ask` and `Collapse` (or `Expand`) buttons, built with host view `button` nodes. A thread with an unapplied suggestion also has `Apply` (`trv thread apply`, CORE-15). They do exactly what `r`/`R`, `a` and `x` do; the keys stay.
 - **New comments (`c`)**: mouse-select any span inside an `md` block and press `c` (DOC-3). The window reads `cx.session:selection()`, whose `source.ranges` give the exact `md` node and source byte offsets; `block.from + offset` maps to the file's byte range. With nothing selected, `c` comments on the selected thread's block. `C` comments on the whole file.
 - **Reply field and drafts (CORE-4)**: in any reply or comment field, `Enter` saves the text as a draft and leaves the field; `⇧Enter` inserts a new line; `Esc` leaves the field and, if it has text, saves it as a draft too (if empty, it leaves and writes nothing). Drafts are stored in `reviews.db` (`message.round` null), shown as `you (draft)`, survive closing the block or restarting Tern, and are sent only with `s` (round) or `a` (ask now). Selecting a draft and pressing `d` deletes it (`trv draft rm`).
-- **Severity**: new comments get `review.severity` (default `question`). `t` cycles the selected thread's severity: `question`, `nit`, `blocking`, back to `question` (CORE-3).
+- **Severity**: new comments start at `review.severity` (default `question`). `Tab` in the new-thread composer and `t` on a selected thread cycle through `question`, `nit`, and `blocking` (CORE-3).
 - **Outdated threads**: each card shows its thread's quote when outdated, so the reviewer still sees the text it was about (CORE-8).
 
 ### 7.4 Agent answers
@@ -696,7 +698,8 @@ Colors come from Tern's highlight API (`cx.session:annotate`): a `tone` per note
 | `⇧↑` / `⇧↓` | Move | | Extend line selection up / down line by line (mouse drag in gutter also selects lines) |
 | `J` / `K` | Move | Next / previous file | Next / previous file |
 | `u` | Move | Next unviewed file | Next unviewed file |
-| `b` | View | | Toggle file sidebar |
+| `b` | View | Toggle Files / Threads sidebar | Same |
+| `z` | View | | Fold or expand all files |
 | `[` / `]` | Move | | Previous / next commit |
 | ⌃⌥⌘C | Threads | In a file block: open pending card for selection or caret line, creating the review on first save (section 7.3) | Same, from a file block of a reviewed file |
 | ⌥⌘R | Review | In a file block: open this file's review beside it, creating it if needed (section 7.3) | Same |
@@ -705,6 +708,7 @@ Colors come from Tern's highlight API (`cx.session:annotate`): a `tone` per note
 | `Enter` | Threads | Focus the selected thread's reply field (`Enter` or `Esc` with text saves draft; `⇧Enter` new line) | Same |
 | `x` / `X` | Threads | Collapse / expand selected thread (`x`) or all threads (`X`) | Same |
 | `d` | Threads | Delete selected draft (`trv draft rm`) | Same |
+| `Tab` | Threads | Cycle severity in the new-thread composer | Same |
 | `t` | Threads | Cycle severity of the selected thread: `question`, `nit`, `blocking` | Same |
 | `r` / `R` | Threads | Resolve / reopen thread | Resolve / reopen thread |
 | `a` | Threads | Ask agent about the selected thread now | Same |
@@ -725,7 +729,7 @@ Navigation rules (TERN-12, TERN-13, TERN-17):
 
 Help popup (TERN-14):
 - Pressing `h` (alias `?`) opens a help popup centered over the block in the host view `layer` region.
-- It is built from the same key table above, grouped **Move** (`j`/`k`, `n`/`N`, `J`/`K`, `u`, `[`/`]`), **View** (`b`), **Threads** (`c`, `C`, `Enter`, `x`/`X`, `d`, `t`, `r`/`R`, `a`, `o`, `y`), **Filter** (`f`), and **Review** (`v`/`V`, `s`, `h`/`?`), plus a line noting that Tern shortcuts (⌘P, ⇧⌘F, ⇧⌘⏎) still work.
+- It is built from the same key table above, grouped **Move** (`j`/`k`, `n`/`N`, `J`/`K`, `u`, `[`/`]`), **View** (`b`, `z` in code reviews), **Threads** (`c`, `C`, `Enter`, `x`/`X`, `d`, `t`, `r`/`R`, `a`, `o`, `y`), **Filter** (`f`), and **Review** (`v`/`V`, `s`, `h`/`?`), plus a line noting that Tern shortcuts (⌘P, ⇧⌘F, ⇧⌘⏎) still work.
 - It closes on `Esc` or `h`.
 - Other review keys do nothing while the popup is open.
 

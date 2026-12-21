@@ -33,7 +33,7 @@ MUST = first usable version of that target. SHOULD = later.
 |---|---|---|
 | CORE-1 | Every reviewer comment and every agent thread has a short id (`c1`, `c2`, ...), unique within the review. | MUST |
 | CORE-2 | Thread states: `draft`, `open`, `resolved`; plus an `outdated` flag when its anchor is gone. | MUST |
-| CORE-3 | Severity per thread: `question` (default for new comments), `nit`, `blocking`. One key cycles it. | MUST |
+| CORE-3 | Severity per thread: `question` (default for new comments), `nit`, `blocking`. Cycle severity with `Tab` in a new-thread composer or `t` on a selected thread. | MUST |
 | CORE-4 | Drafts: the reviewer writes comments and replies (`Enter` or `Esc` with text saves as a draft; `⇧Enter` adds a new line; `Esc` when empty leaves without writing), can edit or delete (`d`) them, then sends them as one round. | MUST |
 | CORE-5 | Ask one thread now, without sending the other drafts. | MUST |
 | CORE-6 | The agent replies in a thread with an outcome: `fixed`, `pushback`, or `question`, plus text. | MUST |
@@ -87,8 +87,8 @@ MUST = first usable version of that target. SHOULD = later.
 | GIT-6 | Side-by-side view, with threads inline. | MUST |
 | GIT-7 | Since last look shows only the changes after the reviewer's last look, or the full branch diff if there is none. | MUST |
 | GIT-8 | A 5,000-line diff opens and scrolls without visible lag. | MUST |
-| GIT-9 | The combined branch diff (`base..HEAD`, starting at the merge base) is the default. It has its own line anchors and viewed marks, separate from per-commit anchors and marks. | MUST |
-| GIT-10 | A collapsible, resizable file tree shows per-file `+N/-M` counts, viewed checks, and open and unread thread badges. Viewed files fold in the diff and unfold on click or when their diff changes. | MUST |
+| GIT-9 | The combined branch diff (`base..HEAD`, starting at the merge base) is the default. With no commits ahead of the base and local changes, open Working tree instead. The combined diff has its own line anchors and viewed marks, separate from per-commit anchors and marks. | MUST |
+| GIT-10 | A resizable file tree shows per-file `+N/-M` counts, viewed checks, and open and unread thread badges. Viewed files fold in the diff and unfold on click or when their diff changes. `z` or Diff Options folds or expands all files. `Open` in a file header opens Tern's editor at the first changed line. | MUST |
 | GIT-11 | Working-tree scope (staged, unstaged, and untracked changes before committing), with line comments that follow code across edits and into commits, and separate viewed marks. | MUST |
 
 ### 4.5 Tern integration
@@ -96,7 +96,7 @@ MUST = first usable version of that target. SHOULD = later.
 | ID | Requirement | Level |
 |---|---|---|
 | TERN-1 | Native Tern blocks: split, move, focus, close, and ⇧⌘⏎ zoom work as for any block. | MUST |
-| TERN-2 | Tern's own shortcuts keep working in a review block (⇧⌘E, ⇧⌘G, palette, tabs). Review keys are plain keys Tern does not bind: `j`/`k` move (threads in doc, line cursor in git), `n`/`N` next/previous attention thread (agent-opened threads and reviewer threads with unread agent replies), `J`/`K` files, `u` next unviewed file (marking a file viewed with `v` auto-advances when viewed auto-fold is enabled), `b` toggle file sidebar, `[`/`]` commits, `x`/`X` collapse/expand one or all threads, `c` comment, `Enter` reply, `d` delete draft, `t` cycle severity, `r`/`R` resolve/reopen, `a` ask agent, `o` open in editor, `y` copy ref, `v` viewed, `s` send round, `f` filter, `h`/`?` help. | MUST |
+| TERN-2 | Tern's own shortcuts keep working in a review block (⇧⌘E, ⇧⌘G, palette, tabs). Review keys are plain keys Tern does not bind: `j`/`k` move (threads in doc, line cursor in git), `n`/`N` next/previous attention thread (agent-opened threads and reviewer threads with unread agent replies), `J`/`K` files, `u` next unviewed file (marking a file viewed with `v` auto-advances when viewed auto-fold is enabled), `b` toggle sidebar, `z` fold/expand all diff files, `[`/`]` commits, `x`/`X` collapse/expand one or all threads, `c` comment, `Enter` reply, `d` delete draft, `t` cycle severity, `r`/`R` resolve/reopen, `a` ask agent, `o` open in editor, `y` copy ref, `v` viewed, `s` send round, `f` filter, `h`/`?` help. | MUST |
 | TERN-3 | ⌘P in a review block jumps to a file of the review; elsewhere it is Tern's normal ⌘P. | MUST |
 | TERN-4 | ⇧⌘F from a review block searches the reviewed repo (git reviews). | MUST |
 | TERN-5 | Find text inside a review (⌘F). | SHOULD |
@@ -105,7 +105,7 @@ MUST = first usable version of that target. SHOULD = later.
 | TERN-8 | Open a thread's place in a normal Tern file block. | MUST |
 | TERN-9 | Only review blocks can trigger agent asks; links printed by other programs cannot. | MUST |
 | TERN-10 | A review can store an agent command (`--agent-command` or `trv review pin`), so other tools can route questions to their own agent. Without one, the default rules apply. | MUST |
-| TERN-12 | Jump across agent-opened threads and reviewer threads with unread agent replies across files and commits (`n`/`N` and header buttons ↓/↑) with a counter (`agent 3/11`) and an unread badge when unread replies exist. Jumps follow reading order, unfold folded files, and mark the thread seen. | MUST |
+| TERN-12 | Jump across agent-opened threads and reviewer threads with unread agent replies across files and commits (`n`/`N` and header buttons ↓/↑) with a counter (`agent 3/11`) and an unread badge when unread replies exist. Jumps follow reading order, unfold folded files, and mark the thread seen. In code and single- or multi-file document reviews, `b` toggles the Files / Threads sidebar. Clicking a thread jumps to its file, line, and commit where applicable. | MUST |
 | TERN-13 | Filter threads by author, state, or severity (`all`, `agent only`, `open only`, `blocking only`). Jump keys skip hidden threads. | MUST |
 | TERN-14 | In-block help popup (`h` or `?`) listing review keys grouped by action plus active Tern shortcuts. | MUST |
 | TERN-15 | "Review this file" (⌥⌘R) opens the inline review beside the focused Markdown file block, creating the review if the file has none. | MUST |

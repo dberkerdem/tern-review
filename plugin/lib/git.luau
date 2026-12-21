@@ -44,6 +44,7 @@ export type State = {
 	rv: string?,
 	data: any?,
 	scope: Scope,
+	side_tab: "files" | "threads",
 	sidebar_override: boolean?,
 	split_sizes: { number },
 	split_mode: boolean,
@@ -154,19 +155,9 @@ local function collapsed(s: State, t: model.Thread): boolean
 	return s.all_collapsed or t.status == "resolved"
 end
 
-local function working_path_in_scope(s: State, path: string?): boolean
-	if not path then
-		return false
-	end
-	if s.data and s.data.working_files then
-		for _, f in s.data.working_files :: { any } do
-			if f.path == path then
-				return true
-			end
-		end
-	end
-	if s.diff then
-		for _, f in s.diff :: { any } do
+local function has_path(files: { model.FileEntry }?, path: string?): boolean
+	if files and path then
+		for _, f in files do
 			if f.path == path then
 				return true
 			end
@@ -180,7 +171,7 @@ local function scope_matches(s: State, t: model.Thread): boolean
 		return true
 	end
 	if s.scope == "working" then
-		return t.anchor.sha == nil and working_path_in_scope(s, t.anchor.path)
+		return t.anchor.sha == nil and has_path(s.data.working_files, t.anchor.path)
 	end
 	return model.thread_matches_scope(t, s.scope, if s.scope == "commits" then cur_sha(s) else nil)
 end
@@ -209,6 +200,22 @@ local function is_file_folded(s: State, path: string, file_viewed: boolean): boo
 		return false
 	end
 	return true
+end
+
+local function fold_files(s: State, requested: boolean?)
+	local files = active_files(s)
+	local folded = requested == true
+	if requested == nil then
+		for _, f in files do
+			if not is_file_folded(s, f.path, f.viewed) then
+				folded = true
+				break
+			end
+		end
+	end
+	for _, f in files do
+		s.file_folded[f.path] = folded
+	end
 end
 
 local function ensure_open_dirs(s: State, nodes: { model.TreeFolder })
@@ -464,7 +471,7 @@ load = function(s: State)
 			local target_path = s.pending_goto :: string
 			s.pending_goto = nil
 			jump_to_file(s, target_path)
-		elseif s.pending_thread then
+		elseif s.pending_thread and s.diff then
 			local pt = find(s, s.pending_thread)
 			s.pending_thread = nil
 			if pt then
@@ -544,28 +551,14 @@ local function select(s: State, id: string?)
 					end
 				end
 			end
-		elseif t.anchor.kind ~= "review" and t.anchor.sha == nil then
-			if s.scope == "working" and working_path_in_scope(s, t.anchor.path) then
-				-- already in working scope
-			elseif s.scope ~= "combined" then
-				local in_combined = false
-				if s.data and s.data.combined_files and t.anchor.path then
-					for _, f in s.data.combined_files :: { any } do
-						if f.path == t.anchor.path then
-							in_combined = true
-							break
-						end
-					end
-				end
-				if not in_combined and working_path_in_scope(s, t.anchor.path) then
-					s.pending_thread = t.id
-					set_scope(s, "working")
-					switched = true
-				else
-					s.pending_thread = t.id
-					set_scope(s, "combined")
-					switched = true
-				end
+		elseif t.anchor.kind ~= "review" and s.data then
+			local working = has_path(s.data.working_files, t.anchor.path)
+				and (s.scope == "working" or not has_path(s.data.combined_files, t.anchor.path))
+			local target: Scope = if working then "working" else "combined"
+			if target ~= s.scope then
+				s.pending_thread = t.id
+				set_scope(s, target)
+				switched = true
 			end
 		end
 		if not switched then
@@ -850,7 +843,9 @@ local apply_selection: (s: State, ranges: { any }?) -> ()
 -- ---------- keys ----------
 
 local function key(s: State, k: Key, cx: BlockCx): boolean?
-	if s.compose and s.compose.kind == "new" and (k.name == "tab" or ((k.ctrl or k.alt) and k.name == "t")) then
+	if s.compose and s.compose.kind == "new"
+		and ((k.name == "tab" and not k.ctrl and not k.meta and not k.alt) or ((k.ctrl or k.alt) and k.name == "t"))
+	then
 		s.compose.severity = model.next_severity(s.compose.severity or "question")
 		return true
 	end
@@ -935,6 +930,8 @@ local function key(s: State, k: Key, cx: BlockCx): boolean?
 	elseif ch == "X" then
 		s.all_collapsed = not s.all_collapsed
 		s.open = {}
+	elseif ch == "z" and not k.alt and not k.shift then
+		fold_files(s, nil)
 	elseif ch == "f" then
 		verb(s, "filter")
 	elseif ch == "b" then
@@ -1143,6 +1140,7 @@ local function build_view(s: State): (any, string?, string?)
 		end
 	end
 
+	local visible_threads: { model.Thread } = {}
 	local scope_threads: { model.Thread } = {}
 	local visible_scope_threads = 0
 	local filter_counts = { all = 0, open = 0, agent = 0, blocking = 0 }
@@ -1150,11 +1148,14 @@ local function build_view(s: State): (any, string?, string?)
 	local by_file: { [string]: { model.Thread } } = {}
 	local by_line: { [string]: { model.Thread } } = {}
 	local file_thread_counts: { [string]: number } = {}
+	local folded_paths: { [string]: boolean } = {}
 	local commit_thread_counts: { [string]: number } = {}
 	local unread_total = 0
 
 	for _, t in all_ordered do
-		if model.visible(t, s.filter) and t.unread > 0 then
+		local visible = model.visible(t, s.filter)
+		if visible then
+			table.insert(visible_threads, t)
 			unread_total += t.unread
 		end
 		if t.anchor.sha then
@@ -1172,7 +1173,7 @@ local function build_view(s: State): (any, string?, string?)
 			if t.severity == "blocking" then
 				filter_counts.blocking += 1
 			end
-			if model.visible(t, s.filter) then
+			if visible then
 				visible_scope_threads += 1
 				local a = t.anchor
 				if a.kind == "review" then
@@ -1206,6 +1207,8 @@ local function build_view(s: State): (any, string?, string?)
 		"-",
 		{ id = "collapse_all", label = "Collapse all threads", keys = { "X" } },
 		{ id = "expand_all", label = "Expand all threads" },
+		{ id = "fold_all_files", label = "Fold all files", keys = { "z" } },
+		{ id = "expand_all_files", label = "Expand all files" },
 		{ id = "mark_all_viewed", label = "Mark all files viewed", keys = { "V" } },
 		"-",
 		{ id = "refresh", label = "Refresh" },
@@ -1459,7 +1462,9 @@ local function build_view(s: State): (any, string?, string?)
 				}),
 			}
 
-			if not folded then
+			if folded then
+				folded_paths[f.path] = true
+			else
 				if model.is_media(f.path) then
 					local mp = media_pair(s, f, "m" .. tostring(fi))
 					if mp then
@@ -1575,7 +1580,8 @@ local function build_view(s: State): (any, string?, string?)
 	local unmatched_kids: { Node } = {}
 	local unmatched_id = diff_parent_id .. ".unmatched"
 	for _, t in scope_threads do
-		if not shown_threads[t.id] and model.visible(t, s.filter) then
+		local path = t.anchor.path
+		if not shown_threads[t.id] and not (path and folded_paths[path]) and model.visible(t, s.filter) then
 			table.insert(unmatched_kids, make_thread(t, unmatched_id))
 		end
 	end
@@ -1587,47 +1593,57 @@ local function build_view(s: State): (any, string?, string?)
 	local body_node: Node
 	if show_sidebar then
 		local side_kids: { Node } = {
-			ui_kit.viewed_meter(counts.files_viewed, counts.files_total, "next_unviewed"),
+			ui_kit.sidebar_tabs(s.side_tab, #files, #visible_threads),
 		}
-		if s.scope == "commits" and #commits > 0 then
-			local seen_i = 0
-			for i, cm in commits do
-				if cm.sha == s.data.last_look then
-					seen_i = i
+		if s.side_tab == "threads" then
+			table.insert(side_kids, ui_kit.thread_list(visible_threads, {
+				selected = s.sel,
+				colors = colors,
+				key = "threads",
+				parent_id = "main.split.side",
+			}))
+		else
+			table.insert(side_kids, ui_kit.viewed_meter(counts.files_viewed, counts.files_total, "next_unviewed"))
+			if s.scope == "commits" and #commits > 0 then
+				local seen_i = 0
+				for i, cm in commits do
+					if cm.sha == s.data.last_look then
+						seen_i = i
+					end
 				end
+				local commit_items: { Node } = {}
+				for i, cm in commits do
+					local tc = commit_thread_counts[cm.sha] or 0
+					local value: { Span } = {}
+					if tc > 0 then
+						table.insert(value, ui.span(tostring(tc), "accent mono"))
+					end
+					if s.data.last_look and i > seen_i then
+						table.insert(value, ui.span((if #value > 0 then " " else "") .. "new", "accent"))
+					end
+					table.insert(commit_items, ui.node("item", {
+						key = "c" .. tostring(i),
+						title = cm.sha .. " " .. cm.subject,
+						label = { ui.span(string.sub(cm.sha, 1, 7) .. " ", "muted mono"), ui.span(cm.subject) },
+						value = value,
+					}))
+				end
+				table.insert(side_kids, ui.node("list", {
+					key = "commits",
+					selected = "main.split.side.commits.c" .. tostring(s.commit),
+				}, commit_items))
 			end
-			local commit_items: { Node } = {}
-			for i, cm in commits do
-				local tc = commit_thread_counts[cm.sha] or 0
-				local value: { Span } = {}
-				if tc > 0 then
-					table.insert(value, ui.span(tostring(tc), "accent mono"))
-				end
-				if s.data.last_look and i > seen_i then
-					table.insert(value, ui.span((if #value > 0 then " " else "") .. "new", "accent"))
-				end
-				table.insert(commit_items, ui.node("item", {
-					key = "c" .. tostring(i),
-					title = cm.sha .. " " .. cm.subject,
-					label = { ui.span(string.sub(cm.sha, 1, 7) .. " ", "muted mono"), ui.span(cm.subject) },
-					value = value,
-				}))
-			end
-			table.insert(side_kids, ui.node("list", {
-				key = "commits",
-				selected = "main.split.side.commits.c" .. tostring(s.commit),
-			}, commit_items))
-		end
 
-		local folders = model.build_file_tree(files, scope_threads, s.filter)
-		ensure_open_dirs(s, folders)
-		local active_path = s.rows[s.cursor] and s.rows[s.cursor].path
-		table.insert(side_kids, ui_kit.file_tree(folders, {
-			active_path = active_path,
-			open_dirs = s.open_dirs,
-			key = "files",
-			parent_id = "main.split.side",
-		}))
+			local folders = model.build_file_tree(files, scope_threads, s.filter)
+			ensure_open_dirs(s, folders)
+			local active_path = s.rows[s.cursor] and s.rows[s.cursor].path
+			table.insert(side_kids, ui_kit.file_tree(folders, {
+				active_path = active_path,
+				open_dirs = s.open_dirs,
+				key = "files",
+				parent_id = "main.split.side",
+			}))
+		end
 
 		local sidebar_pane = ui.node("col", { key = "side", gap = "sm" }, side_kids)
 		body_node = ui.node("split", {
@@ -1718,6 +1734,16 @@ local function event(s: State, ev: any, cx: BlockCx)
 			if s.compose and s.compose.kind == "new" and (item == "question" or item == "nit" or item == "blocking") then
 				s.compose.severity = item
 			end
+		elseif string.match(id, "%.side%-tab$") then
+			if item == "files" or item == "threads" then
+				s.side_tab = item
+			end
+		elseif string.match(id, "%.threads$") then
+			local tid = string.match(item, "thread:(.+)$")
+			if tid then
+				s.open[tid] = true
+				select(s, tid)
+			end
 		elseif string.match(id, "%.commits$") then
 			local ci = tonumber(string.match(item, "c(%d+)$"))
 			if ci then
@@ -1766,6 +1792,8 @@ local function event(s: State, ev: any, cx: BlockCx)
 		or name == "toggle_since"
 		or name == "collapse_all"
 		or name == "expand_all"
+		or name == "fold_all_files"
+		or name == "expand_all_files"
 		or name == "refresh"
 		or name == "scope_combined"
 		or name == "clear_range"
@@ -1818,6 +1846,8 @@ local function event(s: State, ev: any, cx: BlockCx)
 	elseif name == "expand_all" then
 		s.all_collapsed = false
 		s.open = {}
+	elseif name == "fold_all_files" or name == "expand_all_files" then
+		fold_files(s, name == "fold_all_files")
 	elseif name == "mark_all_viewed" then
 		viewed(s, true)
 	elseif name == "refresh" then
@@ -1834,7 +1864,19 @@ local function event(s: State, ev: any, cx: BlockCx)
 	elseif name == "review_comment" then
 		s.compose = { kind = "new", path = nil, from = nil, to = nil, text = "", severity = "question" }
 	elseif name == "open_file" and value and s.data then
-		act.open_place(s.cx, s.data.review.root .. "/" .. value, 1)
+		local line = 1
+		if s.diff then
+			for _, f in s.diff :: { any } do
+				if f.path == value then
+					local first = f.hunks and f.hunks[1]
+					if first and first.new_start > 0 then
+						line = first.new_start
+					end
+					break
+				end
+			end
+		end
+		act.open_place(s.cx, s.data.review.root .. "/" .. value, line)
 	elseif name == "toggle_viewed" and value then
 		viewed(s, false, value)
 	elseif name == "next_unviewed" then
@@ -1990,6 +2032,7 @@ function M.define()
 				rv = nil,
 				data = nil,
 				scope = scope,
+				side_tab = if sv and sv.side_tab == "threads" then "threads" else "files",
 				sidebar_override = if sv and type(sv.sidebar_override) == "boolean"
 					then sv.sidebar_override
 					elseif sv and type(sv.sidebar) == "boolean" then sv.sidebar
@@ -2062,6 +2105,7 @@ function M.define()
 		save = function(s: State)
 			return {
 				scope = s.scope,
+				side_tab = s.side_tab,
 				sidebar_override = s.sidebar_override,
 				split_sizes = s.split_sizes,
 				split_mode = s.split_mode,

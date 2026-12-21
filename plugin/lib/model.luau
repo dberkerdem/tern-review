@@ -373,6 +373,21 @@ function M.count_other_scope_threads(threads: { Thread }, scope: string, sha: st
 	return count
 end
 
+function M.short_location(a: Anchor): string
+	if a.kind == "review" then
+		return "review"
+	end
+	local path = a.path or ""
+	local base = string.match(path, "([^/]+)$") or path
+	local first, last = a.line_start, a.line_end
+	if a.kind == "lines" and first then
+		return base .. ":" .. first .. (if last and last > first then "–" .. last else "")
+	elseif a.kind == "file" then
+		return base .. " (file)"
+	end
+	return base
+end
+
 function M.format_anchor(a: Anchor): string
 	local first = a.line_start
 	if a.kind == "lines" and first then
@@ -832,6 +847,7 @@ M.KEYS = {
 	{ keys = "v / V", group = "Review", doc = "Mark file / all files viewed", git = "Mark file / commit viewed" },
 	{ keys = "s", group = "Review", doc = "Send round", git = "Send round" },
 	{ keys = "b", group = "Review", doc = "Toggle file sidebar", git = "Toggle file sidebar" },
+	{ keys = "z", group = "Review", doc = "", git = "Fold / expand all files" },
 	{ keys = "h / ?", group = "Review", doc = "Toggle this help", git = "Toggle this help" },
 } :: { KeyRow }
 
