@@ -53,6 +53,9 @@ pub struct Block {
     pub to: usize,
     /// Renderable Markdown, with used reference and footnote definitions appended.
     pub text: String,
+    /// Bytes of `text` before the source starts: non-Markdown files are
+    /// wrapped in a code fence, so source byte `from + k` is `text` byte `offset + k`.
+    pub offset: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -154,6 +157,8 @@ pub struct Thread {
     pub unread: u32,
     pub anchor: Anchor,
     pub suggestion: Option<String>,
+    /// When the reviewer applied the suggestion (`thread apply`); applied once.
+    pub applied_at: Option<String>,
     pub messages: Vec<Message>,
     pub created_at: String,
     pub updated_at: String,
@@ -191,6 +196,9 @@ pub struct ReviewShow {
     pub documents: Option<Vec<Document>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commits: Option<Vec<Commit>>,
+    /// Code reviews: sha of the newest commit at the reviewer's last look (`review seen`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_look: Option<String>,
     pub threads: Vec<Thread>,
     /// Highest event id of this review.
     pub cursor: i64,
@@ -404,6 +412,7 @@ pub const COMMAND_PAYLOADS: &[(&str, &str)] = &[
     ("review close", "ReviewOne"),
     ("review reopen", "ReviewOne"),
     ("review pin", "ReviewOne"),
+    ("review seen", "ReviewOne"),
     ("review rm", "ReviewRemoved"),
     ("thread add", "ThreadAdded"),
     ("thread list", "ThreadList"),

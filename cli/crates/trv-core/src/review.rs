@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use trv_contract::*;
-use trv_store::rusqlite::{Connection, params};
+use trv_store::rusqlite::{Connection, OptionalExtension, params};
 use trv_store::sql_err;
 
 use crate::model::*;
@@ -409,7 +409,7 @@ pub fn list(ctx: &mut Ctx, args: ListArgs) -> Result<ReviewList> {
     Ok(ReviewList { reviews, next_cursor })
 }
 
-pub fn show(ctx: &mut Ctx, row: ReviewRow, refresh_first: bool, sha: Option<&str>) -> Result<ReviewShow> {
+pub fn show(ctx: &mut Ctx, row: ReviewRow, refresh_first: bool, sha: Option<&str>, since_last_look: bool) -> Result<ReviewShow> {
     let row = if refresh_first && row.state == ReviewState::Active && !row.orphaned() {
         refresh(ctx, &row)?;
         load_review(ctx.store.conn(), row.id)?
@@ -425,16 +425,17 @@ pub fn show(ctx: &mut Ctx, row: ReviewRow, refresh_first: bool, sha: Option<&str
         .collect();
     let mut documents = None;
     let mut commits = None;
+    let mut last_look = None;
     let files;
     match row.kind {
         ReviewKind::Doc => {
-            if sha.is_some() {
-                return Err(TrvError::invalid("--sha is only for code reviews"));
+            if sha.is_some() || since_last_look {
+                return Err(TrvError::invalid("--sha and --since-last-look are only for code reviews"));
             }
             let status = viewed::doc_status(ctx, &row)?;
             let mut docs = Vec::new();
             for d in viewed::documents(conn, row.id)? {
-                let blocks = text::blocks(&d.text);
+                let blocks = text::blocks_for(&d.path, &d.text);
                 for t in threads.iter_mut().filter(|t| t.anchor.path.as_deref() == Some(d.path.as_str())) {
                     if let Some(at) = t.anchor.at {
                         t.anchor.block = text::block_of(&blocks, at);
@@ -447,7 +448,12 @@ pub fn show(ctx: &mut Ctx, row: ReviewRow, refresh_first: bool, sha: Option<&str
             documents = Some(docs);
         }
         ReviewKind::Git => {
-            let rows = commit_rows(conn, row.id)?;
+            let mut rows = commit_rows(conn, row.id)?;
+            let seen = last_look_row(conn, row.id, &rows)?;
+            last_look = seen.map(|c| c.sha.clone());
+            if let Some(pos) = seen.map(|c| c.position).filter(|_| since_last_look) {
+                rows.retain(|c| c.position > pos);
+            }
             let shas: Vec<String> = rows.iter().map(|c| c.sha.clone()).collect();
             let want = sha.map(|s| crate::git::Git::match_sha(&shas, s).map(str::to_string)).transpose()?;
             let cs = if row.orphaned() { Vec::new() } else { commits_payload(ctx, &row, &rows, want.as_deref())? };
@@ -457,7 +463,41 @@ pub fn show(ctx: &mut Ctx, row: ReviewRow, refresh_first: bool, sha: Option<&str
     }
     let review = row.to_payload(conn, ctx.data(), files)?;
     let cursor = max_event(conn, row.id)?;
-    Ok(ReviewShow { review, documents, commits, threads, cursor })
+    Ok(ReviewShow { review, documents, commits, last_look, threads, cursor })
+}
+
+/// The commit the reviewer saw last, matched by patch id so a rebase keeps it.
+fn last_look_row<'a>(conn: &Connection, id: i64, rows: &'a [CommitRow]) -> Result<Option<&'a CommitRow>> {
+    let seen: Option<String> = conn
+        .query_row("SELECT seen_patch_id FROM review_view WHERE review_id = ?1", [id], |r| r.get(0))
+        .optional()
+        .map_err(sql_err)?;
+    Ok(seen.and_then(|p| rows.iter().find(|c| c.patch_id == p)))
+}
+
+/// Records the newest commit as the reviewer's last look (code reviews).
+pub fn seen(ctx: &mut Ctx, row: &ReviewRow) -> Result<ReviewOne> {
+    ctx.require_reviewer("review seen")?;
+    if row.kind != ReviewKind::Git {
+        return Err(TrvError::invalid("review seen is only for code reviews"));
+    }
+    let rows = commit_rows(ctx.store.conn(), row.id)?;
+    if let Some(last) = rows.last() {
+        let already = last_look_row(ctx.store.conn(), row.id, &rows)?.is_some_and(|c| c.sha == last.sha);
+        if !already {
+            let (id, patch, now) = (row.id, last.patch_id.clone(), ctx.now());
+            ctx.store.write(|tx| {
+                tx.execute(
+                    "INSERT INTO review_view (review_id, seen_patch_id, seen_at) VALUES (?1, ?2, ?3) \
+                     ON CONFLICT (review_id) DO UPDATE SET seen_patch_id = ?2, seen_at = ?3",
+                    params![id, patch, now],
+                )
+                .map_err(sql_err)?;
+                Ok(())
+            })?;
+        }
+    }
+    one(ctx, row.id)
 }
 
 // ---------- refresh ----------

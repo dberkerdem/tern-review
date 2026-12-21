@@ -180,12 +180,13 @@ pub struct ThreadRow {
     pub line_start: Option<i64>,
     pub line_end: Option<i64>,
     pub suggestion: Option<String>,
+    pub applied_at: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
 }
 
 const THREAD_COLS: &str = "n, author, key, source, severity, status, outdated, anchor, path, quote, at, sha, side, \
-     line_start, line_end, suggestion, created_at, updated_at";
+     line_start, line_end, suggestion, created_at, updated_at, applied_at";
 
 #[allow(clippy::type_complexity)]
 pub fn load_threads(conn: &Connection, review: i64, only: Option<i64>) -> Result<Vec<ThreadRow>> {
@@ -210,7 +211,14 @@ pub fn load_threads(conn: &Connection, review: i64, only: Option<i64>) -> Result
                 r.get::<_, Option<i64>>(10)?,
                 r.get::<_, Option<String>>(11)?,
                 r.get::<_, Option<String>>(12)?,
-                (r.get::<_, Option<i64>>(13)?, r.get::<_, Option<i64>>(14)?, r.get::<_, Option<String>>(15)?, r.get::<_, i64>(16)?, r.get::<_, i64>(17)?),
+                (
+                    r.get::<_, Option<i64>>(13)?,
+                    r.get::<_, Option<i64>>(14)?,
+                    r.get::<_, Option<String>>(15)?,
+                    r.get::<_, i64>(16)?,
+                    r.get::<_, i64>(17)?,
+                    r.get::<_, Option<i64>>(18)?,
+                ),
             ))
         })
         .map_err(sql_err)?;
@@ -236,6 +244,7 @@ pub fn load_threads(conn: &Connection, review: i64, only: Option<i64>) -> Result
             suggestion: t.13.2,
             created_at: t.13.3,
             updated_at: t.13.4,
+            applied_at: t.13.5,
         });
     }
     Ok(out)
@@ -355,6 +364,7 @@ pub fn thread_payload(t: &ThreadRow, messages: &[MessageRow], viewer: Actor) -> 
             line_end: t.line_end.map(|v| v as u32),
         },
         suggestion: t.suggestion.clone(),
+        applied_at: t.applied_at.map(rfc3339),
         messages: mine.iter().map(|m| m.to_payload()).collect(),
         created_at: rfc3339(t.created_at),
         updated_at: rfc3339(t.updated_at),

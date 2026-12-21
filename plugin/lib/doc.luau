@@ -190,7 +190,7 @@ function M.notes(s: State): { any }
 						if from >= 0 and to > from then
 							table.insert(out, {
 								id = t.id,
-								ranges = { { node = "main.d" .. tostring(di) .. "." .. b.id, from = from, to = to, of = "source" } },
+								ranges = { { node = "main.d" .. tostring(di) .. "." .. b.id, from = b.offset + from, to = b.offset + to, of = "source" } },
 								look = if t.author == "agent" then "underline" else "highlight",
 								tone = model.tone(t, colors),
 								muted = t.status == "draft",
@@ -340,7 +340,7 @@ local function apply_selection(s: State, ranges: { any }?)
 			if d and r.of == "source" then
 				for _, b in d.blocks do
 					if b.id == bid then
-						local from, to = model.block_range(b.from, b.to, r.from, r.to)
+						local from, to = model.block_range(b.from, b.to, r.from - b.offset, r.to - b.offset)
 						if from then
 							new_comment(s, d.path, from, to, b.id)
 							s.cx:render()
@@ -421,6 +421,8 @@ local function verb(s: State, name: string, id: string?)
 		write(s, { "thread", "resolve", s.rv, t.id })
 	elseif name == "reopen" and t and s.rv then
 		write(s, { "thread", "reopen", s.rv, t.id })
+	elseif name == "apply" and t and s.rv then
+		write(s, { "thread", "apply", s.rv, t.id })
 	elseif name == "severity" and t and s.rv then
 		write(s, { "thread", "severity", s.rv, t.id, "--severity", model.next_severity(t.severity) })
 	elseif name == "delete" then
@@ -679,7 +681,7 @@ local function card(s: State, t: model.Thread, colors: { [string]: string }): No
 			table.insert(children, message_node(m, i))
 		end
 		if t.suggestion then
-			table.insert(children, ui.text({ ui.span("suggested change", "muted") }))
+			table.insert(children, ui.text({ ui.span(if t.applied_at then "suggested change (applied)" else "suggested change", "muted") }))
 			table.insert(children, ui.code(t.suggestion))
 		end
 		if s.compose and s.compose.thread == t.id then
@@ -696,6 +698,9 @@ local function card(s: State, t: model.Thread, colors: { [string]: string }): No
 			local last = t.messages[#t.messages]
 			if last and last.draft then
 				table.insert(buttons, button("Delete draft", "delete=" .. t.id, "error"))
+			end
+			if t.suggestion and not t.applied_at then
+				table.insert(buttons, button("Apply", "apply=" .. t.id, "accent"))
 			end
 			table.insert(buttons, button("Ask agent", "ask=" .. t.id))
 			table.insert(buttons, button("Copy ref", "copy=" .. t.id))

@@ -10,7 +10,7 @@ use trv_contract::{Result, TrvError};
 pub use rusqlite;
 
 /// Schema migrations; index + 1 is the `user_version` after applying it.
-pub const MIGRATIONS: &[&str] = &[include_str!("v1.sql")];
+pub const MIGRATIONS: &[&str] = &[include_str!("v1.sql"), include_str!("v2.sql")];
 
 pub fn schema_version() -> i64 {
     MIGRATIONS.len() as i64

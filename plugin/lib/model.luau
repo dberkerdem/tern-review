@@ -37,6 +37,7 @@ export type Thread = {
 	unread: number,
 	anchor: Anchor,
 	suggestion: string?,
+	applied_at: string?,
 	messages: { Message },
 }
 

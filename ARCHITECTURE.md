@@ -93,7 +93,7 @@ Block kinds are always written fully qualified: `tern-review.review-doc`, `tern-
 | Part | Runs in | Responsibilities |
 |---|---|---|
 | `review-doc` block | Host: `tern.block.define` with `view` | Main region: our own inline-thread layout in the host `view`. Each top-level Markdown block from `trv review show` is drawn with Tern's `md` node (Markdown and Mermaid rendered by Tern). Each thread card sits directly under the block that contains its quote, with header `cN · severity`, all messages (`you`, `agent (fixed|pushback|question)`, `you (draft)`), and a multi-line reply field (Tern `editor` node). Resolved threads start collapsed to one line (`c2 · nit · resolved · 2 replies · agent: fixed`). File and review comments sit at the top. Header: counts, ↓/↑ `agent` buttons, `agent 3/11` counter. `layer` region: in-block help popup (`h` / `?`). Highlights use window-side `cx.session:annotate` with colors from section 8.1. |
-| `review-git` block | Host: `tern.block.define` with `view` | Commit list, file headers, and one `text` node per diff line (roles `trv-line`, `trv-add`, `trv-del`, `trv-cursor`, `trv-sel`, styled by `review.css`), with thread cards between the lines. "Side by side" swaps the lines for Tern's `diff` node (`mode = "split"`). Clicks on a line move the cursor. |
+| `review-git` block | Host: `tern.block.define` with `view` | Commit list, file headers, and one `text` node per diff line (roles `trv-line`, `trv-add`, `trv-del`, `trv-cursor`, `trv-sel`, styled by `review.css`), with thread cards between the lines. "Side by side" swaps the lines for Tern's `diff` node (`mode = "split"`). Clicks on a line move the cursor. "Since last look" shows only the commits after `last_look` (CLI.md section 8); commits after it carry a `new` mark, and closing the block runs `trv review seen`. |
 | Watcher manager | Host | Counts open review blocks in `init` and `unmount`; starts `trv watch` on the first, sends `watch` / `unwatch`, closes stdin after the last. |
 | CLI runner | Host | `tern.process.run({cli, ...}, {stdin = json})` with no shell; free text always travels in stdin, never in argv. Errors become toasts. |
 | Routes | Window | `tern.route.open` for `*.review` pointer files (section 7.1), and for `*.md` files only when `review.open_markdown` is on (section 7.3). `tern.route.link` for `tern-review://` links from review blocks (section 6). |
@@ -275,6 +275,7 @@ CREATE TABLE thread (
     line_start INTEGER,
     line_end   INTEGER,
     suggestion TEXT,
+    applied_at INTEGER, -- v2: set once by `thread apply`
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (review_id, n),
@@ -324,6 +325,13 @@ CREATE TABLE event (
     created_at INTEGER NOT NULL
 );
 CREATE INDEX idx_event_review_id ON event (review_id, id);
+
+-- v2
+CREATE TABLE review_view (
+    review_id     INTEGER PRIMARY KEY REFERENCES review(id) ON DELETE CASCADE,
+    seen_patch_id TEXT NOT NULL, -- patch id of the newest commit at the reviewer's last look
+    seen_at       INTEGER NOT NULL
+);
 ```
 
 - **IDs**: `rv_42` = `review.id` (never reused); `c3` = thread `(review_id, n)`; `m17` = `message.id`.
@@ -571,7 +579,7 @@ Inline-thread layout and interaction:
   - Expanded card: label `cN · severity`, all messages (`you`, `agent (fixed|pushback|question)`, `you (draft)`), and a multi-line reply field (Tern `editor` node, grows up to a few lines).
   - Collapsed card: one line, e.g. `c2 · nit · resolved · 2 replies · agent: fixed`. Resolved threads start collapsed. The highlight in the text stays visible when collapsed.
 - **Highlights**: the window half draws highlights on quoted text with `cx.session:annotate(pane, note)` (`ranges` with `node`, `from`, `to`, `of = "source"`), with the tone and look from section 8.1 (AGENT-3, TERN-18). Clicking a highlight fires the window `annotation` event, which tells the host to select and expand that thread.
-- **Card buttons (TERN-19)**: each card header has `Resolve` (or `Reopen` when resolved), `Ask` and `Collapse` (or `Expand`) buttons, built with host view `button` nodes. They do exactly what `r`/`R`, `a` and `x` do; the keys stay.
+- **Card buttons (TERN-19)**: each card header has `Resolve` (or `Reopen` when resolved), `Ask` and `Collapse` (or `Expand`) buttons, built with host view `button` nodes. A thread with an unapplied suggestion also has `Apply` (`trv thread apply`, CORE-15). They do exactly what `r`/`R`, `a` and `x` do; the keys stay.
 - **New comments (`c`)**: mouse-select any span inside an `md` block and press `c` (DOC-3). The window reads `cx.session:selection()`, whose `source.ranges` give the exact `md` node and source byte offsets; `block.from + offset` maps to the file's byte range. With nothing selected, `c` comments on the selected thread's block. `C` comments on the whole file.
 - **Reply field and drafts (CORE-4)**: in any reply or comment field, `Enter` saves the text as a draft and leaves the field; `⇧Enter` inserts a new line; `Esc` leaves the field and, if it has text, saves it as a draft too (if empty, it leaves and writes nothing). Drafts are stored in `reviews.db` (`message.round` null), shown as `you (draft)`, survive closing the block or restarting Tern, and are sent only with `s` (round) or `a` (ask now). Selecting a draft and pressing `d` deletes it (`trv draft rm`).
 - **Severity**: new comments get `review.severity` (default `question`). `t` cycles the selected thread's severity: `question`, `nit`, `blocking`, back to `question` (CORE-3).
@@ -768,14 +776,14 @@ The goal is the full product, MUST and SHOULD; no throwaway spike. The CLI comes
 | CORE-12, NFR-3 | 4.2 (one transaction per write, drafts stored) |
 | CORE-13, CORE-17 | 4.2 (`seen`), 7.4 (`cx:status`) |
 | CORE-14 | 5 |
-| CORE-15 | 9 (milestone 3) |
+| CORE-15 | 8 (card buttons), CLI.md section 8 (`thread apply`) |
 | CORE-16, TERN-9 | 6 |
 | CORE-19, TERN-8 | 8 (`y`, `o`) |
 | AGENT-1, AGENT-2, AGENT-3, AGENT-4 | CLI.md (`thread add`), 4.2, 7.2, 7.3b |
 | DOC-1, DOC-2, DOC-3, DOC-4, DOC-5, DOC-6, DOC-8, DOC-9, DOC-10, DOC-11 | 2.1 (`review-doc`), 4.3, 7.3, 7.3b, 7.4, 8 |
-| DOC-7 | 9 (milestone 3) |
+| DOC-7 | 2.1 (`review-doc`), CLI.md section 8 (code blocks of 50 lines) |
 | GIT-1, GIT-2, GIT-3, GIT-4, GIT-5, GIT-8 | 2.1 (`review-git`), 3.1, 4.3, 7.5, 8, 9, 11 (questions 5, 6) |
-| GIT-6, GIT-7 | 9 (milestone 3) |
+| GIT-6, GIT-7 | 2.1 (`review-git`), CLI.md section 8 (`review seen`, `--since-last-look`) |
 | TERN-1, TERN-2 | 2.1, 8 |
 | TERN-3, TERN-5 | 7.6 |
 | TERN-4, TERN-6 | 4.1, 7.1 |

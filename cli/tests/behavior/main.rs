@@ -253,6 +253,72 @@ fn range_is_in_normalized_text_for_crlf_and_bom() {
 }
 
 #[test]
+fn apply_writes_the_suggestion_once_and_keeps_crlf() {
+    let env = Env::new();
+    let repo = env.repo("r");
+    std::fs::write(repo.join("w.md"), b"\xEF\xBB\xBFline one\r\nfoo bar\r\n").unwrap();
+    let rv = env.trv_at(&repo, &["review", "create", "--doc", "w.md"]).ok()["id"].as_str().unwrap().to_string();
+    env.trv(&["thread", "add", &rv, "--quote", "foo", "--suggestion", "baz\nqux", "--body", "rename"]).ok();
+    env.trv(&["thread", "apply", &rv, "c1", "--as", "reviewer", "--dry-run"]).ok();
+    assert_eq!(std::fs::read(repo.join("w.md")).unwrap(), b"\xEF\xBB\xBFline one\r\nfoo bar\r\n");
+    let t = env.trv(&["thread", "apply", &rv, "c1", "--as", "reviewer"]).ok();
+    assert!(t["thread"]["applied_at"].is_string());
+    assert_eq!(std::fs::read(repo.join("w.md")).unwrap(), b"\xEF\xBB\xBFline one\r\nbaz\r\nqux bar\r\n");
+    assert_eq!(env.trv(&["thread", "apply", &rv, "c1", "--as", "reviewer"]).fails(5)["kind"], "conflict");
+}
+
+#[test]
+fn apply_on_a_changed_file_exits_5_and_writes_nothing() {
+    let env = Env::new();
+    let repo = env.repo("r");
+    let rv = env.doc_review(&repo, "a.md", "one foo two\n");
+    env.trv(&["thread", "add", &rv, "--quote", "foo", "--suggestion", "bar", "--body", "x"]).ok();
+    env.trv(&["thread", "add", &rv, "--quote", "one", "--body", "no suggestion"]).ok();
+    std::fs::write(repo.join("a.md"), "one fox two\n").unwrap();
+    env.trv(&["thread", "apply", &rv, "c1", "--as", "reviewer"]).fails(5);
+    assert_eq!(std::fs::read_to_string(repo.join("a.md")).unwrap(), "one fox two\n");
+    env.trv(&["thread", "apply", &rv, "c2", "--as", "reviewer"]).fails(2);
+}
+
+#[test]
+fn apply_replaces_new_side_lines_in_the_working_tree() {
+    let env = Env::new();
+    let repo = env.repo("r");
+    env.git(&repo, &["checkout", "-qb", "feature"]);
+    let sha = env.commit(&repo, "lib.rs", "fn a() {}\nfn b() { todo!() }\nfn c() {}\n", "fill");
+    let rv = env.trv_at(&repo, &["review", "create", "--base", "main"]).ok()["id"].as_str().unwrap().to_string();
+    let add = ["thread", "add", &rv, "--sha", &sha, "--file", "lib.rs", "--side", "new", "--lines", "2-2", "--body", "x"];
+    env.trv(&[&add[..], &["--suggestion", "fn b() {\n    2\n}"]].concat()).ok();
+    env.trv(&["thread", "apply", &rv, "c1", "--as", "reviewer"]).ok();
+    assert_eq!(std::fs::read_to_string(repo.join("lib.rs")).unwrap(), "fn a() {}\nfn b() {\n    2\n}\nfn c() {}\n");
+}
+
+#[test]
+fn since_last_look_shows_only_newer_commits_and_survives_a_rebase() {
+    let env = Env::new();
+    let repo = env.repo("r");
+    env.git(&repo, &["checkout", "-qb", "feature"]);
+    env.commit(&repo, "a.rs", "a\n", "one");
+    let rv = env.trv_at(&repo, &["review", "create", "--base", "main"]).ok()["id"].as_str().unwrap().to_string();
+    let subjects = |v: &Value| v["commits"].as_array().unwrap().iter().map(|c| c["subject"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(subjects(&env.trv(&["review", "show", &rv, "--since-last-look"]).ok()), ["one"]);
+    env.trv(&["review", "seen", &rv, "--as", "reviewer"]).ok();
+    env.commit(&repo, "b.rs", "b\n", "two");
+    let s = env.trv(&["review", "show", &rv, "--refresh", "--since-last-look"]).ok();
+    assert_eq!(subjects(&s), ["two"]);
+    // A new base commit rebases "one" to a new sha; its patch id still marks the last look.
+    env.git(&repo, &["checkout", "-q", "main"]);
+    env.commit(&repo, "base.rs", "base\n", "base");
+    env.git(&repo, &["checkout", "-q", "feature"]);
+    env.git(&repo, &["rebase", "-q", "main"]);
+    let s = env.trv(&["review", "show", &rv, "--refresh", "--since-last-look"]).ok();
+    assert_eq!(subjects(&s), ["two"]);
+    assert!(s["last_look"].is_string());
+    let doc = env.doc_review(&repo, "d.md", "x\n");
+    env.trv(&["review", "show", &doc, "--since-last-look"]).fails(2);
+}
+
+#[test]
 fn bodies_round_trip_through_stdin_and_hyphens() {
     let env = Env::new();
     let repo = env.repo("r");
@@ -331,6 +397,8 @@ fn reviewer_only_verbs_deny_agents_without_writing() {
         vec!["thread", "reopen", rv.as_str(), "c1"],
         vec!["thread", "severity", rv.as_str(), "c1", "--severity", "nit"],
         vec!["thread", "seen", rv.as_str(), "c1"],
+        vec!["thread", "apply", rv.as_str(), "c1"],
+        vec!["review", "seen", rv.as_str()],
         vec!["round", "send", rv.as_str()],
         vec!["draft", "edit", rv.as_str(), "m1", "--body", "x"],
         vec!["draft", "rm", rv.as_str(), "m1"],

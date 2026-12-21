@@ -398,6 +398,119 @@ pub fn set_status(ctx: &mut Ctx, row: &ReviewRow, raw: &str, to: ThreadStatus) -
     update_thread(ctx, row, t.n, "UPDATE thread SET status = ?3, updated_at = ?4 WHERE review_id = ?1 AND n = ?2", to.as_str(), EventKind::ThreadUpdated)
 }
 
+/// Writes the thread's suggestion over its quote (document) or its new-side
+/// lines (code, in the working tree). Applies once, and only while the file
+/// still holds the anchored text.
+pub fn apply(ctx: &mut Ctx, row: &ReviewRow, raw: &str, dry_run: bool) -> Result<ThreadOne> {
+    ctx.require_reviewer("thread apply")?;
+    row.require_active()?;
+    let t = visible(ctx, row, raw)?;
+    let id = thread_id(t.n);
+    let Some(suggestion) = &t.suggestion else {
+        return Err(TrvError::invalid(format!("thread {id} has no suggestion")));
+    };
+    if t.applied_at.is_some() {
+        return Err(TrvError::conflict(format!("thread {id} was already applied")));
+    }
+    let path = t.path.clone().ok_or_else(|| TrvError::invalid(format!("thread {id} is not on a quote or lines")))?;
+    let full = Path::new(&row.root).join(&path);
+    let bytes = std::fs::read(&full).map_err(|e| TrvError::not_found(format!("cannot read {path}: {e}")))?;
+    let changed = || {
+        TrvError::conflict(format!("{path} no longer holds the text of thread {id}"))
+            .hint(format!("Run `trv review refresh {}`, then look at the thread again.", row.rv()))
+    };
+    let new_bytes = match (t.anchor, &t.quote) {
+        (AnchorKind::Text, Some(quote)) => {
+            let at = t.at.unwrap_or_default() as usize;
+            replace_text(&bytes, at, quote, suggestion).ok_or_else(changed)?
+        }
+        (AnchorKind::Lines, Some(quote)) => {
+            if t.side != Some(Side::New) {
+                return Err(TrvError::invalid(format!("thread {id} is on old-side lines; only new-side lines can be applied")));
+            }
+            let (a, b) = (t.line_start.unwrap_or_default() as usize, t.line_end.unwrap_or_default() as usize);
+            replace_lines(&bytes, a, b, quote, suggestion).ok_or_else(changed)?
+        }
+        _ => return Err(TrvError::invalid(format!("thread {id} is not on a quote or lines"))),
+    };
+    if dry_run {
+        return Ok(ThreadOne { review: row.rv(), thread: thread_one(ctx, row, t.n)? });
+    }
+    std::fs::write(&full, new_bytes).map_err(|e| TrvError::internal(format!("cannot write {path}: {e}")))?;
+    if row.kind == ReviewKind::Doc {
+        crate::review::refresh_docs(ctx, row, Some(&path))?;
+    }
+    let now = ctx.now().to_string();
+    update_thread(ctx, row, t.n, "UPDATE thread SET applied_at = ?3, updated_at = ?4 WHERE review_id = ?1 AND n = ?2", &now, EventKind::ThreadUpdated)
+}
+
+/// `bytes` with the normalized span `at..at+quote.len()` replaced, keeping the
+/// file's BOM and `\r\n` line ends. None when the span no longer holds `quote`.
+fn replace_text(bytes: &[u8], at: usize, quote: &str, with: &str) -> Option<Vec<u8>> {
+    let (bom, body) = match bytes.strip_prefix(b"\xEF\xBB\xBF") {
+        Some(rest) => (&bytes[..3], rest),
+        None => (&bytes[..0], bytes),
+    };
+    let text = std::str::from_utf8(body).ok()?;
+    let crlf = text.contains("\r\n");
+    // Raw offset of each normalized offset: a `\r` before `\n` has no normalized byte.
+    let raw_at = |norm: usize| -> Option<usize> {
+        let mut n = 0;
+        let b = text.as_bytes();
+        for i in 0..=b.len() {
+            if n == norm {
+                return Some(i);
+            }
+            if i == b.len() {
+                break;
+            }
+            if !(b[i] == b'\r' && b.get(i + 1) == Some(&b'\n')) {
+                n += 1;
+            }
+        }
+        None
+    };
+    let (x, y) = (raw_at(at)?, raw_at(at + quote.len())?);
+    if text.get(x..y)?.replace("\r\n", "\n") != quote {
+        return None;
+    }
+    let with = if crlf { with.replace('\n', "\r\n") } else { with.to_string() };
+    Some([bom, &body[..x], with.as_bytes(), &body[y..]].concat())
+}
+
+/// `bytes` with 1-based lines `a..=b` replaced by `with`, keeping the line
+/// end the file uses. None when those lines no longer equal `quote`.
+fn replace_lines(bytes: &[u8], a: usize, b: usize, quote: &str, with: &str) -> Option<Vec<u8>> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    if a == 0 || b > lines.len() || a > b {
+        return None;
+    }
+    let strip = |l: &str| l.trim_end_matches('\n').trim_end_matches('\r').to_string();
+    let current: Vec<String> = lines[a - 1..b].iter().map(|l| strip(l)).collect();
+    if current.join("\n") != quote {
+        return None;
+    }
+    let eol = if lines[b - 1].ends_with("\r\n") {
+        "\r\n"
+    } else if lines[b - 1].ends_with('\n') {
+        "\n"
+    } else {
+        ""
+    };
+    let body = with.strip_suffix('\n').unwrap_or(with);
+    let mut out = String::with_capacity(text.len() + with.len());
+    for l in &lines[..a - 1] {
+        out.push_str(l);
+    }
+    out.push_str(&if eol == "\r\n" { body.replace('\n', "\r\n") } else { body.to_string() });
+    out.push_str(eol);
+    for l in &lines[b..] {
+        out.push_str(l);
+    }
+    Some(out.into_bytes())
+}
+
 pub fn seen(ctx: &mut Ctx, row: &ReviewRow, raw: &str) -> Result<ThreadOne> {
     ctx.require_reviewer("thread seen")?;
     row.require_active()?;

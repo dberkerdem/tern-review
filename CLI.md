@@ -36,7 +36,7 @@ Verbs, always with the same meaning: `list` (alias `ls`), `show`, `create`, `add
 
 | Noun | Verbs | What |
 |---|---|---|
-| `review` | `create`, `list`, `show`, `open`, `refresh`, `close`, `reopen`, `pin`, `rm` | Reviews in the central database |
+| `review` | `create`, `list`, `show`, `open`, `refresh`, `close`, `reopen`, `pin`, `seen`, `rm` | Reviews in the central database |
 | `thread` | `add`, `list`, `show`, `reply`, `severity`, `resolve`, `reopen`, `seen`, `apply` | Threads and their messages |
 | `draft` | `list`, `edit`, `rm` | The reviewer's unsent messages |
 | `round` | `send` | Send drafts (all, or one thread) |
@@ -91,7 +91,7 @@ Pointer files: only `trv review open` recreates a missing pointer file (with a n
 
 ### 2.5 Who may do what
 
-Everything is open to both `reviewer` and `agent`, except these reviewer-only verbs, which exit `77` for `--as agent`: `review close`, `review reopen`, `review rm`, `prune`, `thread resolve`, `thread reopen`, `thread severity`, `thread seen`, `thread apply`, `round send`, `draft edit`, `draft rm`, `viewed set`, `viewed unset`.
+Everything is open to both `reviewer` and `agent`, except these reviewer-only verbs, which exit `77` for `--as agent`: `review close`, `review reopen`, `review rm`, `review seen`, `prune`, `thread resolve`, `thread reopen`, `thread severity`, `thread seen`, `thread apply`, `round send`, `draft edit`, `draft rm`, `viewed set`, `viewed unset`.
 
 | Action | `--as reviewer` | `--as agent` |
 |---|---|---|
@@ -260,7 +260,9 @@ trv review pin RV --clear
 The plugin is a normal client: it calls `trv` with `--json --as reviewer` and reads payloads. Two things exist mainly for it:
 - `trv watch`: long-running; reads `watch rv_42 --since N` / `unwatch rv_42` lines on stdin, prints one JSON event per line on stdout, exits when stdin closes. Its line format is part of `trv schema` (`watch_events`).
 - `trv review show RV --sha S`: for a `git` review, adds the parsed hunks of that commit (`git diff --no-ext-diff --no-color -U3 S^ S`; a root commit diffs against the empty tree, a merge commit against its first parent): `diff: [{path, old_path, status, hunks: [{old_start, old_lines, new_start, new_lines, header, lines: [{kind, old, new, text}]}]}]` with `kind` one of `context`, `add`, `del`. `thread add --lines` is checked against exactly these hunks: each line must exist on that side (added or context for `new`, removed or context for `old`). The plugin never runs git for diffs.
-- `trv review show RV --refresh`: re-anchors before returning everything the block needs in one call. For each document in a `doc` review, the payload includes `blocks: [{"id": "b1", "from": 0, "to": 142, "text": "..."}]` — the document split into top-level Markdown blocks (paragraphs, lists, code, tables, Mermaid fences, headings) with their UTF-8 source byte ranges, parsed with `pulldown-cmark`. Reference-style link definitions and footnote definitions used by a block are appended to that block's `text` so it renders correctly alone. The payload also carries `cursor`, the highest event id, to pass to `watch --since`.
+- `trv review show RV --refresh`: re-anchors before returning everything the block needs in one call. For each document in a `doc` review, the payload includes `blocks: [{"id": "b1", "from": 0, "to": 142, "text": "..."}]` — the document split into top-level Markdown blocks (paragraphs, lists, code, tables, Mermaid fences, headings) with their UTF-8 source byte ranges, parsed with `pulldown-cmark`. Reference-style link definitions and footnote definitions used by a block are appended to that block's `text` so it renders correctly alone. Files that are not Markdown (`.md`, `.markdown`, `.mdx`) are split into blocks of 50 lines, each wrapped in a code fence named after the file extension; `offset` is the length of the fence line, so source byte `from + k` is `text` byte `offset + k` (0 for Markdown). The payload also carries `cursor`, the highest event id, to pass to `watch --since`.
+- `trv review seen RV` records the newest commit of a `git` review as the reviewer's last look (by patch id, so a rebase keeps it). `review show` then returns `last_look` (that commit's current sha), and `--since-last-look` returns only the commits after it (all commits when there is no last look).
+- `trv thread apply RV cN [--dry-run]` writes the thread's `suggestion` over its quote (`doc`, keeping the file's BOM and `\r\n`) or over its new-side lines in the working tree (`git`). It exits `5` when the file no longer holds the anchored text, or when the thread was already applied (`applied_at` is set); a thread without a suggestion exits `2`. A `doc` file is re-anchored in the same command.
 
 `watch` stdout lines, one JSON object each:
 

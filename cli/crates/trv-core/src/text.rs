@@ -113,7 +113,7 @@ pub fn blocks(text: &str) -> Vec<Block> {
                 body.push_str("\n\n");
                 body.push_str(text[span.start..trim_end(text, span.start, span.end)].trim_end());
             }
-            Block { id: format!("b{}", i + 1), from: r.from, to, text: body }
+            Block { id: format!("b{}", i + 1), from: r.from, to, text: body, offset: 0 }
         })
         .collect()
 }
@@ -125,6 +125,35 @@ fn trim_end(text: &str, from: usize, to: usize) -> usize {
         to -= 1;
     }
     to
+}
+
+/// Markdown files split into Markdown blocks; any other text file into code
+/// blocks of `CODE_LINES` lines, fenced with the file extension as language.
+pub fn blocks_for(path: &str, text: &str) -> Vec<Block> {
+    let ext = std::path::Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("");
+    if ["md", "markdown", "mdx"].iter().any(|m| ext.eq_ignore_ascii_case(m)) {
+        return blocks(text);
+    }
+    const CODE_LINES: usize = 50;
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let mut from = 0;
+    let mut out = Vec::new();
+    for (i, chunk) in lines.chunks(CODE_LINES).enumerate() {
+        let src = chunk.concat();
+        let longest = src.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+        let fence = "`".repeat((longest + 1).max(3));
+        let head = format!("{fence}{ext}\n");
+        let nl = if src.ends_with('\n') { "" } else { "\n" };
+        out.push(Block {
+            id: format!("b{}", i + 1),
+            from,
+            to: from + src.len(),
+            offset: head.len(),
+            text: format!("{head}{src}{nl}{fence}\n"),
+        });
+        from += src.len();
+    }
+    out
 }
 
 /// Id of the block holding byte `at`, else the block right after it.
@@ -142,6 +171,20 @@ mod tests {
 
     fn spans(text: &str) -> Vec<String> {
         blocks(text).into_iter().map(|b| text[b.from..b.to].to_string()).collect()
+    }
+
+    #[test]
+    fn other_files_become_fenced_code_blocks_of_50_lines() {
+        let t: String = (1..=120).map(|i| if i == 60 { "x = ```\n".to_string() } else { format!("k{i} = {i}\n") }).collect();
+        let b = blocks_for("conf/app.toml", &t);
+        assert_eq!(b.len(), 3);
+        for blk in &b {
+            assert_eq!(&blk.text[blk.offset..blk.offset + (blk.to - blk.from)], &t[blk.from..blk.to]);
+        }
+        assert_eq!(b[2].to, t.len());
+        assert!(b[0].text.starts_with("```toml\n"));
+        assert!(b[1].text.starts_with("````toml\n") && b[1].text.ends_with("\n````\n"));
+        assert_eq!(blocks_for("a.MD", "# x\n")[0].offset, 0);
     }
 
     #[test]

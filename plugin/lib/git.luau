@@ -49,6 +49,7 @@ export type State = {
 	waiting_agent: boolean,
 	scroll: string?,
 	split: boolean, -- side-by-side view
+	since: boolean, -- only commits after the last look
 }
 
 local function threads(s: State): { model.Thread }
@@ -197,6 +198,9 @@ load = function(s: State)
 	local args = { "review", "show", target }
 	if s.first then
 		table.insert(args, "--refresh")
+	end
+	if s.since then
+		table.insert(args, "--since-last-look")
 	end
 	local want = cur_sha(s)
 	if want then
@@ -523,6 +527,8 @@ local function verb(s: State, name: string, id: string?)
 		write(s, { "thread", "resolve", s.rv :: string, t.id })
 	elseif name == "reopen" and t and s.rv then
 		write(s, { "thread", "reopen", s.rv :: string, t.id })
+	elseif name == "apply" and t and s.rv then
+		write(s, { "thread", "apply", s.rv :: string, t.id })
 	elseif name == "severity" and t and s.rv then
 		write(s, { "thread", "severity", s.rv :: string, t.id, "--severity", model.next_severity(t.severity) })
 	elseif name == "delete" and t and s.rv then
@@ -722,7 +728,7 @@ local function thread_card(s: State, t: model.Thread, colors: { [string]: string
 			table.insert(kids, keyed(ui.col({ ui.text({ ui.span(who, "strong") }), ui.md(m.body, { run = false }) }), "m" .. tostring(i), { gap = "xs" }))
 		end
 		if t.suggestion then
-			table.insert(kids, ui.text({ ui.span("suggested change", "muted") }))
+			table.insert(kids, ui.text({ ui.span(if t.applied_at then "suggested change (applied)" else "suggested change", "muted") }))
 			table.insert(kids, ui.code(t.suggestion :: string))
 		end
 		if s.compose and s.compose.thread == t.id then
@@ -739,6 +745,9 @@ local function thread_card(s: State, t: model.Thread, colors: { [string]: string
 			local last = t.messages[#t.messages]
 			if last and last.draft then
 				table.insert(b, button("Delete draft", "delete=" .. t.id, "error"))
+			end
+			if t.suggestion and not t.applied_at then
+				table.insert(b, button("Apply", "apply=" .. t.id, "accent"))
 			end
 			table.insert(b, button("Ask agent", "ask=" .. t.id))
 			table.insert(b, button("Copy ref", "copy=" .. t.id))
@@ -792,6 +801,7 @@ local function header(s: State): Node
 			keyed(ui.text({ ui.span(string.format("agent %d/%d", idx, total), "muted num") }), "agent-count", { role = "trv-count" }),
 			button("Send round", "send", "accent"),
 			button(if s.split then "Unified" else "Side by side", "split"),
+			button(if s.since then "All commits" else "Since last look", "since"),
 			button("Help", "help"),
 		}),
 	}
@@ -803,6 +813,12 @@ local function header(s: State): Node
 		table.insert(kids, ui.text({ ui.span(s.err :: string, "error") }))
 	end
 	local commits = {}
+	local seen_i = 0
+	for i, cm in s.data.commits do
+		if cm.sha == s.data.last_look then
+			seen_i = i
+		end
+	end
 	for i, cm in s.data.commits do
 		local v = 0
 		for _, f in cm.files do
@@ -816,6 +832,7 @@ local function header(s: State): Node
 			ui.span(string.sub(cm.sha, 1, 8), "muted num"),
 			ui.span(" " .. cm.subject, if cur then "strong" else nil),
 			ui.span(string.format("  %d/%d viewed", v, #cm.files), "muted"),
+			ui.span(if s.data.last_look and i > seen_i then "  new" else "", "accent"),
 		}), "c" .. tostring(i), { actions = { click = "commit=" .. tostring(i) } }))
 	end
 	table.insert(kids, keyed(ui.col(commits), "commits", { gap = "none" }))
@@ -951,7 +968,7 @@ local function event(s: State, ev: any, cx: BlockCx)
 	end
 	local name: string = ev.act
 	local value: string? = if ev.value ~= "" then ev.value else nil
-	local safe = name == "select" or name == "copy" or name == "help" or name == "filter" or name == "agent_next" or name == "agent_prev" or name == "line" or name == "commit" or name == "split"
+	local safe = name == "select" or name == "copy" or name == "help" or name == "filter" or name == "agent_next" or name == "agent_prev" or name == "line" or name == "commit" or name == "split" or name == "since"
 	if read_only(s) and not safe then
 		return
 	end
@@ -969,6 +986,12 @@ local function event(s: State, ev: any, cx: BlockCx)
 		end
 	elseif name == "split" then
 		s.split = not s.split
+	elseif name == "since" then
+		s.since = not s.since
+		s.commit = 1
+		s.diff = nil
+		s.diff_sha = nil
+		load(s)
 	elseif name == "send" then
 		ask(s, nil)
 	else
@@ -1073,6 +1096,7 @@ function M.define()
 				waiting_agent = false,
 				scroll = nil,
 				split = false,
+				since = false,
 			}
 			shared.register(cx.pane, s, {
 				changed = function(st: State, line: any)
@@ -1107,7 +1131,11 @@ function M.define()
 			load(s)
 			return s
 		end,
-		unmount = function(_s, cx)
+		unmount = function(s, cx)
+			-- Closing the block is the reviewer's last look at these commits.
+			if s.rv and not read_only(s) then
+				trv.run({ "review", "seen", s.rv :: string }, nil, function() end)
+			end
 			shared.unregister(cx.pane)
 		end,
 		title = function(s)

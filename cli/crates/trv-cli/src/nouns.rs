@@ -97,7 +97,12 @@ pub enum ReviewVerb {
         /// Include the parsed diff of this commit (code reviews).
         #[arg(long, value_name = "SHA")]
         sha: Option<String>,
+        /// Only commits after the reviewer's last look (code reviews).
+        #[arg(long)]
+        since_last_look: bool,
     },
+    /// Record the newest commit as the reviewer's last look (reviewer only, code reviews).
+    Seen { rv: Option<String> },
     /// Open the review in Tern (writes a missing pointer file again).
     Open { rv: Option<String> },
     /// Re-anchor threads to the current files or commits.
@@ -140,9 +145,14 @@ fn review(run: &Run, verb: ReviewVerb, notes: &mut Vec<String>) -> Result<Value>
             &mut ctx,
             review::ListArgs { all, state, file, limit: paging.limit, cursor: paging.cursor },
         )?),
-        ReviewVerb::Show { rv, refresh, sha } => {
+        ReviewVerb::Show { rv, refresh, sha, since_last_look } => {
             let row = review::resolve(&mut ctx, rv.as_deref())?;
-            to_value(review::show(&mut ctx, row, refresh, sha.as_deref())?)
+            to_value(review::show(&mut ctx, row, refresh, sha.as_deref(), since_last_look)?)
+        }
+        ReviewVerb::Seen { rv } => {
+            ctx.require_reviewer("review seen")?;
+            let row = review::resolve(&mut ctx, rv.as_deref())?;
+            to_value(review::seen(&mut ctx, &row)?)
         }
         ReviewVerb::Open { rv } => {
             let row = review::resolve(&mut ctx, rv.as_deref())?;
@@ -282,6 +292,14 @@ pub enum ThreadVerb {
         #[arg(num_args = 1..=2, value_names = ["RV", "THREAD"], required = true)]
         ids: Vec<String>,
     },
+    /// Write the thread's suggestion into the file, once (reviewer only).
+    Apply {
+        #[arg(num_args = 1..=2, value_names = ["RV", "THREAD"], required = true)]
+        ids: Vec<String>,
+        /// Check that it applies; write nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 fn thread_cmd(run: &Run, verb: ThreadVerb, notes: &mut Vec<String>) -> Result<Value> {
@@ -356,6 +374,12 @@ fn thread_cmd(run: &Run, verb: ThreadVerb, notes: &mut Vec<String>) -> Result<Va
             let (rv, id) = split_ids(&ids);
             let row = review::resolve(&mut ctx, rv)?;
             to_value(thread::seen(&mut ctx, &row, id)?)
+        }
+        ThreadVerb::Apply { ids, dry_run } => {
+            ctx.require_reviewer("thread apply")?;
+            let (rv, id) = split_ids(&ids);
+            let row = review::resolve(&mut ctx, rv)?;
+            to_value(thread::apply(&mut ctx, &row, id, dry_run)?)
         }
     };
     notes.append(&mut ctx.notes);
