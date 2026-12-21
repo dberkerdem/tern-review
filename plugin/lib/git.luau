@@ -1295,12 +1295,18 @@ local function build_view(s: State): (any, string?, string?)
 	local folded_paths: { [string]: boolean } = {}
 	local commit_thread_counts: { [string]: number } = {}
 	local unread_total = 0
+	local other_commits, other_combined = 0, 0
 
 	for _, t in all_ordered do
 		local visible = model.visible(t, s.filter)
 		if visible then
 			table.insert(visible_threads, t)
 			unread_total += t.unread
+			if s.scope == "combined" and t.anchor.sha ~= nil then
+				other_commits += 1
+			elseif s.scope == "commits" and t.anchor.sha == nil and t.anchor.kind ~= "review" then
+				other_combined += 1
+			end
 		end
 		if t.anchor.sha then
 			commit_thread_counts[t.anchor.sha] = (commit_thread_counts[t.anchor.sha] or 0) + 1
@@ -1367,6 +1373,9 @@ local function build_view(s: State): (any, string?, string?)
 	if ro then
 		table.insert(menu_items, { id = "reopen", label = "Reopen review", icon = "repeat" })
 	else
+		if unread_total > 0 then
+			table.insert(menu_items, { id = "mark_all_read", label = "Mark all read", icon = "check" })
+		end
 		local pinned = agent_command and agent_command ~= ""
 		table.insert(menu_items, { id = "pin_agent", label = if pinned then "Change pinned agent…" else "Pin agent…", icon = "terminal" })
 		table.insert(menu_items, { id = "review_comment", label = "Add review comment", icon = "message" })
@@ -1435,6 +1444,15 @@ local function build_view(s: State): (any, string?, string?)
 			actions = { click = "toggle_layout" },
 		}),
 	}
+	if other_commits > 0 and #commits > 0 then
+		table.insert(bar_left, ui.button(string.format("%d in Commits →", other_commits), {
+			size = "sm", variant = "quiet", actions = { click = "scope_commits" },
+		}))
+	elseif other_combined > 0 then
+		table.insert(bar_left, ui.button(string.format("%d in All changes →", other_combined), {
+			size = "sm", variant = "quiet", actions = { click = "scope_combined" },
+		}))
+	end
 	if s.since and s.scope ~= "working" then
 		table.insert(bar_left, ui.button("Since last look ×", {
 			size = "sm",
@@ -1771,7 +1789,9 @@ local function build_view(s: State): (any, string?, string?)
 						end
 					end
 				else
-					local chunks = model.chunk_hunks(f.hunks or {}, by_line, f.path)
+					local pending = if c and c.kind == "new" and c.path == f.path and c.from
+						then { side = c.side or "new", to = c.to :: number } else nil
+					local chunks = model.chunk_hunks(f.hunks or {}, by_line, f.path, pending)
 					for ci, chunk in chunks do
 						if chunk.kind == "diff" then
 							table.insert(file_kids, ui.node("diff", {
@@ -1781,18 +1801,17 @@ local function build_view(s: State): (any, string?, string?)
 								hunks = chunk.hunks,
 								wrap = s.wrap,
 							}))
-						else
+						elseif chunk.kind == "threads" then
 							for _, t in chunk.threads do
 								table.insert(file_kids, file_thread(t, file_id))
 							end
+						elseif chunk.kind == "pending" and c then
+							table.insert(file_kids, file_composer(
+								file_id,
+								"New comment",
+								model.format_anchor({ kind = "lines", path = c.path, side = chunk.side, line_start = c.from, line_end = chunk.line })
+							))
 						end
-					end
-					if c and c.kind == "new" and c.path == f.path and c.from ~= nil then
-						table.insert(file_kids, file_composer(
-							file_id,
-							"New comment",
-							model.format_anchor({ kind = "lines", path = c.path, side = c.side, line_start = c.from, line_end = c.to })
-						))
 					end
 				end
 				table.insert(diff_kids, ui.node("col", { key = section_key, role = "trv-file-sec", gap = "none" }, file_kids))
@@ -2022,6 +2041,7 @@ local function event(s: State, ev: any, cx: BlockCx)
 		or name == "collapse"
 		or name == "toggle"
 		or name == "copy"
+		or name == "copy_path"
 		or name == "help"
 		or name == "filter"
 		or name == "filter_all"
@@ -2056,6 +2076,7 @@ local function event(s: State, ev: any, cx: BlockCx)
 		or name == "expand_all_files"
 		or name == "refresh"
 		or name == "scope_combined"
+		or name == "scope_commits"
 		or name == "clear_range"
 		or name == "cancel_confirm"
 		or (name == "reopen" and value == nil)
@@ -2125,11 +2146,15 @@ local function event(s: State, ev: any, cx: BlockCx)
 		fold_files(s, name == "fold_all_files")
 	elseif name == "mark_all_viewed" then
 		viewed(s, true)
+	elseif name == "mark_all_read" and s.rv then
+		ui_kit.mark_all_read(s.cx, s.rv, threads(s), function() load(s) end)
 	elseif name == "refresh" then
 		s.first = true
 		load(s)
 	elseif name == "scope_combined" then
 		set_scope(s, "combined")
+	elseif name == "scope_commits" then
+		set_scope(s, "commits")
 	elseif name == "fold_file" and value then
 		local cur = is_file_folded(s, value, viewed_map(s)[value] == true)
 		s.file_folded[value] = not cur
@@ -2138,6 +2163,8 @@ local function event(s: State, ev: any, cx: BlockCx)
 		s.compose = { kind = "new", path = value, text = "", severity = "question" }
 	elseif name == "review_comment" then
 		s.compose = { kind = "new", path = nil, from = nil, to = nil, text = "", severity = "question" }
+	elseif name == "copy_path" and value then
+		ui_kit.copy_path(s.cx, value)
 	elseif name == "open_file" and value and s.data then
 		local line = 1
 		if s.diff then

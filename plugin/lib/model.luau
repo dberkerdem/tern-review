@@ -69,6 +69,7 @@ export type DiffHunk = { oldStart: number, newStart: number, lines: { string } }
 export type DiffChunk =
 	{ kind: "diff", hunks: { DiffHunk } }
 	| { kind: "threads", side: string, line: number, threads: { Thread } }
+	| { kind: "pending", side: string, line: number }
 
 export type WordSegment = { text: string, changed: boolean }
 export type SelectionRow = { kind: string, path: string?, text: string? }
@@ -303,13 +304,18 @@ function M.file_diff_stats(diff_file: any): (number, number)
 end
 
 -- Use the same path/side/line_end index as the unified diff.
-function M.chunk_hunks(hunks: { any }, thread_lines: { [string]: { Thread } }, path: string): { DiffChunk }
+function M.chunk_hunks(
+	hunks: { any },
+	thread_lines: { [string]: { Thread } },
+	path: string,
+	pending: { side: string, to: number }?
+): { DiffChunk }
 	local chunks: { DiffChunk } = {}
-	local pending: { DiffHunk } = {}
+	local group: { DiffHunk } = {}
 	local function flush()
-		if #pending > 0 then
-			table.insert(chunks, { kind = "diff", hunks = pending })
-			pending = {}
+		if #group > 0 then
+			table.insert(chunks, { kind = "diff", hunks = group })
+			group = {}
 		end
 	end
 	local old_prefix, new_prefix = path .. "\0old\0", path .. "\0new\0"
@@ -321,14 +327,18 @@ function M.chunk_hunks(hunks: { any }, thread_lines: { [string]: { Thread } }, p
 			local lines = part
 			if not lines then
 				local new_lines: { string } = {}
-				table.insert(pending, { oldStart = old, newStart = new, lines = new_lines })
+				table.insert(group, { oldStart = old, newStart = new, lines = new_lines })
 				part, lines = new_lines, new_lines
 			end
 			local add, del = line.kind == "add", line.kind == "del"
 			table.insert(lines :: { string }, (if add then "+" elseif del then "-" else " ") .. line.text)
 			local new_threads = if has_threads and not del then thread_lines[new_prefix .. tostring(new)] else nil
 			local old_threads = if has_threads and not add then thread_lines[old_prefix .. tostring(old)] else nil
-			if (new_threads and #new_threads > 0) or (old_threads and #old_threads > 0) then
+			local compose_here = pending and (
+				(not del and pending.side == "new" and pending.to == new)
+				or (not add and pending.side == "old" and pending.to == old)
+			)
+			if compose_here or (new_threads and #new_threads > 0) or (old_threads and #old_threads > 0) then
 				flush()
 				part = nil
 				if new_threads and #new_threads > 0 then
@@ -336,6 +346,9 @@ function M.chunk_hunks(hunks: { any }, thread_lines: { [string]: { Thread } }, p
 				end
 				if old_threads and #old_threads > 0 then
 					table.insert(chunks, { kind = "threads", side = "old", line = old, threads = old_threads })
+				end
+				if compose_here and pending then
+					table.insert(chunks, { kind = "pending", side = pending.side, line = pending.to })
 				end
 			end
 			if not add then

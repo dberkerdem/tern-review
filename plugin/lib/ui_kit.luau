@@ -1,6 +1,7 @@
 --!strict
 
 local model = require("./model")
+local act = require("./act")
 local ui = tern.ui
 local M = {}
 
@@ -563,25 +564,37 @@ function M.file_header(opts: FileHeaderOpts): Node
 			"file-count", { role = "trv-count" }))
 		table.insert(right, small("", "next_file", { icon = "arrow-right", title = "Next file (J)" }))
 	end
+	local menu_items: { any } = {}
+	local open_file = "open_file=" .. opts.path
+	local toggle_viewed = "toggle_viewed=" .. opts.path
 	if not opts.read_only then
-		table.insert(right, small("", "file_comment=" .. opts.path, {
+		local file_comment = "file_comment=" .. opts.path
+		table.insert(menu_items, {
+			id = toggle_viewed, label = if opts.viewed then "Unmark viewed" else "Mark viewed", icon = "check", keys = { "v" },
+		})
+		table.insert(menu_items, { id = file_comment, label = "Comment on file", icon = "message", keys = { "C" } })
+		table.insert(right, small("", file_comment, {
 			icon = "message",
 			title = "Comment on file (C)",
 		}))
 	end
-	table.insert(right, small("", "open_file=" .. opts.path, {
+	table.insert(menu_items, { id = open_file, label = "Open in editor", icon = "open", keys = { "o" } })
+	table.insert(right, small("", open_file, {
 		icon = "open",
 		title = "Open in editor (o)",
 	}))
 	if opts.full_file ~= nil then
+		table.insert(menu_items, { id = "toggle_full_file", label = "Full file context", checked = opts.full_file, keys = { "w" } })
 		table.insert(right, small(if opts.compact then "" else "Full file", "toggle_full_file", {
 			icon = "expand",
 			on = opts.full_file,
 			title = "Show entire file with diffs inline (w)",
 		}))
 	end
+	table.insert(menu_items, "-")
+	table.insert(menu_items, { id = "copy_path=" .. opts.path, label = "Copy file path", icon = "copy" })
 	if not opts.read_only then
-		table.insert(right, small("Viewed", "toggle_viewed=" .. opts.path, {
+		table.insert(right, small("Viewed", toggle_viewed, {
 			icon = "check",
 			on = opts.viewed,
 		}))
@@ -592,6 +605,7 @@ function M.file_header(opts: FileHeaderOpts): Node
 	return ui.node("row", {
 		key = opts.key or "h",
 		role = "trv-file-head",
+		actions = { menu = menu_items },
 		wrap = false,
 		justify = "between",
 		align = "center",
@@ -600,6 +614,27 @@ function M.file_header(opts: FileHeaderOpts): Node
 		ui.node("row", { role = "trv-file-left", gap = "sm", align = "center", wrap = false }, left),
 		ui.node("row", { role = "trv-file-right", gap = "xs", align = "center", wrap = false }, right),
 	})
+end
+
+function M.copy_path(cx: BlockCx, path: string)
+	cx:copy(path)
+	cx:toast("info", "Copied " .. path)
+end
+
+function M.mark_all_read(cx: BlockCx, rv: string, threads: { model.Thread }, done: () -> ())
+	local i = 0
+	local function mark_next()
+		while i < #threads do
+			i += 1
+			local t = threads[i]
+			if t.unread > 0 then
+				act.write(cx, { "thread", "seen", rv, t.id }, nil, mark_next)
+				return
+			end
+		end
+		done()
+	end
+	mark_next()
 end
 
 function M.pin_agent_url(pane: number, rv: string?, command: any): string

@@ -313,6 +313,30 @@ do
 	eq(whole.hunks[1].lines[2], "-before", "deletion prefix")
 	eq(whole.hunks[1].lines[3], "+after", "addition prefix")
 
+	local pending = model.chunk_hunks(hunks, {}, path, { side = "new", to = 6 })
+	eq(#pending, 3, "one split for the composer without threads")
+	local before, composer, after = table.unpack(pending)
+	assert(before.kind == "diff" and composer.kind == "pending" and after.kind == "diff")
+	eq(table.concat(before.hunks[1].lines, "|"), " start|-before|+after", "composer follows the selected addition")
+	eq(composer.side, "new", "composer targets the new side")
+	eq(composer.line, 6, "composer targets the selected line")
+	eq(after.hunks[1].lines[1], "+another", "remaining lines resume after the composer")
+	eq(after.hunks[1].newStart, 7, "new numbering resumes after the addition")
+
+	local shared = model.chunk_hunks(hunks, {
+		[path .. "\0old\0" .. 3] = { t("c1", "agent", path) },
+	}, path, { side = "old", to = 3 })
+	eq(#shared, 4, "thread and composer share one split")
+	local head, attached, draft, rest = table.unpack(shared)
+	assert(head.kind == "diff" and attached.kind == "threads" and draft.kind == "pending" and rest.kind == "diff")
+	eq(table.concat(head.hunks[1].lines, "|"), " start|-before", "deletion precedes its thread and composer")
+	eq(attached.threads[1].id, "c1", "existing thread precedes composer")
+	eq(draft.side, "old", "composer targets the old side")
+	eq(draft.line, 3, "composer shares the deletion line with its thread")
+	eq(rest.hunks[1].lines[1], "+after", "no lines lost after shared split")
+	eq(rest.hunks[1].oldStart, 4, "old numbering advances once for the deletion")
+	eq(rest.hunks[1].newStart, 6, "deletion preserves the next addition number")
+
 	local chunks = model.chunk_hunks(hunks, {
 		[path .. "\0old\0" .. 3] = { t("c1", "agent", path) },
 		[path .. "\0new\0" .. 6] = { t("c2", "agent", path), t("c3", "reviewer", path) },

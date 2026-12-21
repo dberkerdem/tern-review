@@ -836,6 +836,9 @@ local function view(s: State, _cx: BlockCx): BlockView
 	if ro then
 		table.insert(menu_items, { id = "reopen", label = "Reopen review", icon = "repeat" })
 	else
+		if unread_total > 0 then
+			table.insert(menu_items, { id = "mark_all_read", label = "Mark all read", icon = "check" })
+		end
 		local pinned = agent_command and agent_command ~= ""
 		table.insert(menu_items, { id = "pin_agent", label = if pinned then "Change pinned agent…" else "Pin agent…", icon = "terminal" })
 		table.insert(menu_items, { id = "review_comment", label = "Add review comment", icon = "message" })
@@ -1164,6 +1167,7 @@ local function event(s: State, ev: UiEvent, cx: BlockCx)
 			return
 		end
 		local safe = name == "select" or name == "collapse" or name == "toggle" or name == "copy"
+			or name == "copy_path"
 			or name == "open" or name == "help" or name == "filter" or name == "toggle_unviewed"
 			or name == "agent_next" or name == "agent_prev"
 		if read_only(s) and not safe then
@@ -1195,6 +1199,10 @@ local function event(s: State, ev: UiEvent, cx: BlockCx)
 			write(s, { "review", "close", s.rv, "--state", "closed" })
 		elseif name == "mark_all_viewed" then
 			M.viewed(s, true)
+		elseif name == "mark_all_read" and s.rv then
+			ui_kit.mark_all_read(s.cx, s.rv, threads(s), function() load(s) end)
+		elseif name == "copy_path" and val then
+			ui_kit.copy_path(s.cx, val)
 		elseif name == "review_comment" then
 			new_comment(s, nil, nil, nil, nil)
 		elseif name == "file_comment" and val then
