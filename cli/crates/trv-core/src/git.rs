@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use trv_contract::{FileDiff, Result, TrvError};
+use trv_contract::{DiffLine, FileDiff, FileStatus, Hunk, LineKind, Result, TrvError};
 
 use crate::exec;
 
@@ -175,6 +175,77 @@ impl Git {
             None => self.empty_tree(root)?,
         };
         self.range_diff(root, &parent, sha)
+    }
+
+    /// Diff of tracked staged + unstaged changes against `HEAD` (or empty tree
+    /// when `HEAD` is unborn) merged with untracked non-ignored files.
+    pub fn working_tree_diff(&self, root: &Path) -> Result<Vec<FileDiff>> {
+        const MAX_UNTRACKED_BYTES: u64 = 1024 * 1024;
+
+        let base = match self.run_opt(root, &["rev-parse", "--verify", "-q", "HEAD^{commit}"])?.filter(|s| !s.is_empty()) {
+            Some(_) => "HEAD".to_string(),
+            None => self.empty_tree(root)?,
+        };
+        let out = self.run(
+            root,
+            &["diff", "--no-ext-diff", "--no-color", "-U3", "-M", "--src-prefix=a/", "--dst-prefix=b/", &base, "--"],
+        )?;
+        let mut files = crate::diff::parse(&out);
+
+        let untracked = self.run(root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+        for rel in untracked.split('\0').filter(|s| !s.is_empty()) {
+            if rel == ".tern-review" || rel.starts_with(".tern-review/") {
+                continue;
+            }
+            if files.iter().any(|f| f.path == rel) {
+                continue;
+            }
+            let full = root.join(rel);
+            let Ok(meta) = std::fs::metadata(&full) else {
+                continue;
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            let hunks = if meta.len() > MAX_UNTRACKED_BYTES || crate::text::is_media(rel) {
+                Vec::new()
+            } else {
+                let Ok(bytes) = std::fs::read(&full) else {
+                    continue;
+                };
+                if bytes.len() as u64 > MAX_UNTRACKED_BYTES || bytes.iter().take(8192).any(|&b| b == 0) {
+                    Vec::new()
+                } else if let Ok(text) = crate::text::normalize(&bytes, rel) {
+                    let lines: Vec<DiffLine> = text
+                        .lines()
+                        .enumerate()
+                        .map(|(i, l)| DiffLine {
+                            kind: LineKind::Add,
+                            old: None,
+                            new: Some((i + 1) as u32),
+                            text: l.to_string(),
+                        })
+                        .collect();
+                    if lines.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![Hunk {
+                            old_start: 0,
+                            old_lines: 0,
+                            new_start: 1,
+                            new_lines: lines.len() as u32,
+                            header: String::new(),
+                            lines,
+                        }]
+                    }
+                } else {
+                    Vec::new()
+                }
+            };
+            files.push(FileDiff { path: rel.to_string(), old_path: None, status: FileStatus::Added, hunks });
+        }
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(files)
     }
 
     /// Full sha of the commit `prefix` among `known` shas.

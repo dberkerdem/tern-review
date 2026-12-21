@@ -47,7 +47,7 @@ Check it works: in Tern, open a Markdown file of any git repo and press ⌥⌘R.
 | Kind | You review | You comment on |
 |---|---|---|
 | Document | One or more files, Markdown drawn with Mermaid diagrams | Selected text |
-| Code | The combined diff of a PR or branch by default; switch to a commit or Since last look | One line or a range of lines in the diff |
+| Code | All changes (`base..HEAD`) by default, plus Working tree (uncommitted + untracked), per-commit, and Since last look views | One line or a range of lines in the diff |
 
 Document review comes first; code review second.
 
@@ -63,10 +63,10 @@ Document review comes first; code review second.
 ### Reading and navigation
 
 - Colors: blocking red, question amber, nit gray, resolved green. Agent threads are underlined, yours are highlighted, and every mark has a badge (`c2 · agent · blocking`). Change them in `config.toml` under `[colors]`.
-- Native Tern controls put the scope, filters, diff options, and one primary action at the top, with agent delivery status and key hints at the bottom.
-- A collapsible, resizable file tree shows line counts, viewed checks, and thread badges. Viewed files fold automatically and unfold on click or when their diff changes.
+- Native Tern controls (supporting both Light and Dark themes) put the combined branch diff default, scope/filter tabs, diff options, and one primary action at the top, with agent delivery status, confirmation strips, and key hints at the bottom.
+- A collapsible, resizable file tree (`b` to toggle) uses Material file/folder icons and shows line counts, viewed checks, and thread badges. Viewed files fold automatically (advancing to the next unviewed file) and unfold on click or when their diff changes.
 - Each thread card has Resolve/Reopen, Ask and Collapse buttons; the keys do the same.
-- Inline thread cards directly under the text they belong to (resolved threads start collapsed); plain keys: `j`/`k` move (threads in docs, line cursor in diffs), `⇧↑`/`⇧↓` extend line selection in diffs, `n`/`N` next/previous agent thread across files and commits (with header buttons and an `agent 3/11` counter), `x`/`X` collapse/expand one or all threads, `J`/`K` files, `[`/`]` commits, `c` comment on selection, `Enter` focus reply field (`Enter` or `Esc` with text saves a draft; `⇧Enter` new line; `d` deletes a draft), `t` cycle severity (new comments start as `question`), `r`/`R` resolve/reopen, `a` ask agent, `o` open in editor, `y` copy ref, `f` filter (`all`, `agent`, `open`, `blocking`), `v` mark viewed, `s` send round, `h`/`?` help popup.
+- Inline thread cards directly under the text they belong to (resolved threads start collapsed); plain keys: `j`/`k` move (threads in docs, line cursor in diffs, with a clickable `+` button on the cursor line), `⇧↑`/`⇧↓` extend line selection in diffs, `n`/`N` next/previous agent thread or unread agent reply across files and commits (with header buttons, an `agent 3/11` counter, and an unread badge), `x`/`X` collapse/expand one or all threads, `J`/`K` files, `u` next unviewed file, `b` toggle sidebar, `[`/`]` commits, `c` comment on selection, `Enter` focus reply field (`Enter` or `Esc` with text saves a draft; `⇧Enter` new line; `d` deletes a draft), `t` cycle severity (new comments start as `question`), `r`/`R` resolve/reopen, `a` ask agent, `o` open in editor, `y` copy ref, `f` filter (`all`, `agent`, `open`, `blocking`), `v` mark viewed, `s` send round, `h`/`?` help popup.
 - Mark a file viewed; the mark clears if the file changes.
 - Images, PDFs, audio and video: review one as a document (file comments only); changed ones in a code review show old and new side by side.
 - Text files that are not Markdown show as code, 50 lines per block.

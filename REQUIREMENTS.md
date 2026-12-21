@@ -21,7 +21,7 @@ How a review is started, pre-review summaries, review guides, reviewer personas,
 | Target | Reviewed | Comment anchor | Built |
 |---|---|---|---|
 | `doc` | One file or an ordered list of files | file + quoted text + offset + file hash | First |
-| `git` | A PR or branch, compared with its merge base by default; switch to a commit or Since last look | file + side (old/new) + line range (combined diff or specific commit) | Second |
+| `git` | A PR or branch, compared with its merge base by default; switch to Working tree, a commit, or Since last look | file + side (old/new) + line range (combined diff, working tree, or specific commit) | Second |
 
 ## 4. Functional requirements
 
@@ -79,7 +79,7 @@ MUST = first usable version of that target. SHOULD = later.
 
 | ID | Requirement | Level |
 |---|---|---|
-| GIT-1 | Switch between the combined branch diff, an individual commit, and Since last look. | MUST |
+| GIT-1 | Switch between the combined branch diff, the working tree, an individual commit, and Since last look. | MUST |
 | GIT-2 | Line-level diff: a line cursor (`j`/`k` or arrows) where `c` comments on the cursor line with nothing selected, `⇧↑`/`⇧↓` extend the range line by line, and mouse drag in the gutter selects lines on the old or new side. | MUST |
 | GIT-3 | Mark one file or all files viewed in the current scope. A mark clears when that file's diff changes. | MUST |
 | GIT-4 | New commits on the branch appear in the list; combined-diff threads re-anchor against the updated branch diff, and rewritten commits (rebase) keep their per-commit threads and viewed marks when their patch is the same. Works in linked worktrees. | MUST |
@@ -89,13 +89,14 @@ MUST = first usable version of that target. SHOULD = later.
 | GIT-8 | A 5,000-line diff opens and scrolls without visible lag. | MUST |
 | GIT-9 | The combined branch diff (`base..HEAD`, starting at the merge base) is the default. It has its own line anchors and viewed marks, separate from per-commit anchors and marks. | MUST |
 | GIT-10 | A collapsible, resizable file tree shows per-file `+N/-M` counts, viewed checks, and open and unread thread badges. Viewed files fold in the diff and unfold on click or when their diff changes. | MUST |
+| GIT-11 | Working-tree scope (staged, unstaged, and untracked changes before committing), with line comments that follow code across edits and into commits, and separate viewed marks. | MUST |
 
 ### 4.5 Tern integration
 
 | ID | Requirement | Level |
 |---|---|---|
 | TERN-1 | Native Tern blocks: split, move, focus, close, and ⇧⌘⏎ zoom work as for any block. | MUST |
-| TERN-2 | Tern's own shortcuts keep working in a review block (⇧⌘E, ⇧⌘G, palette, tabs). Review keys are plain keys Tern does not bind: `j`/`k` move (threads in doc, line cursor in git), `n`/`N` next/previous agent thread, `J`/`K` files, `[`/`]` commits, `x`/`X` collapse/expand one or all threads, `c` comment, `Enter` reply, `d` delete draft, `t` cycle severity, `r`/`R` resolve/reopen, `a` ask agent, `o` open in editor, `y` copy ref, `v` viewed, `s` send round, `f` filter, `h`/`?` help. | MUST |
+| TERN-2 | Tern's own shortcuts keep working in a review block (⇧⌘E, ⇧⌘G, palette, tabs). Review keys are plain keys Tern does not bind: `j`/`k` move (threads in doc, line cursor in git), `n`/`N` next/previous attention thread (agent-opened threads and reviewer threads with unread agent replies), `J`/`K` files, `u` next unviewed file (marking a file viewed with `v` auto-advances when viewed auto-fold is enabled), `b` toggle file sidebar, `[`/`]` commits, `x`/`X` collapse/expand one or all threads, `c` comment, `Enter` reply, `d` delete draft, `t` cycle severity, `r`/`R` resolve/reopen, `a` ask agent, `o` open in editor, `y` copy ref, `v` viewed, `s` send round, `f` filter, `h`/`?` help. | MUST |
 | TERN-3 | ⌘P in a review block jumps to a file of the review; elsewhere it is Tern's normal ⌘P. | MUST |
 | TERN-4 | ⇧⌘F from a review block searches the reviewed repo (git reviews). | MUST |
 | TERN-5 | Find text inside a review (⌘F). | SHOULD |
@@ -104,7 +105,7 @@ MUST = first usable version of that target. SHOULD = later.
 | TERN-8 | Open a thread's place in a normal Tern file block. | MUST |
 | TERN-9 | Only review blocks can trigger agent asks; links printed by other programs cannot. | MUST |
 | TERN-10 | A review can store an agent command (`--agent-command` or `trv review pin`), so other tools can route questions to their own agent. Without one, the default rules apply. | MUST |
-| TERN-12 | Jump between agent threads across files and commits (`n`/`N` and header buttons ↓/↑) with a counter (`agent 3/11`). Jumps follow reading order and mark the thread seen. | MUST |
+| TERN-12 | Jump across agent-opened threads and reviewer threads with unread agent replies across files and commits (`n`/`N` and header buttons ↓/↑) with a counter (`agent 3/11`) and an unread badge when unread replies exist. Jumps follow reading order, unfold folded files, and mark the thread seen. | MUST |
 | TERN-13 | Filter threads by author, state, or severity (`all`, `agent only`, `open only`, `blocking only`). Jump keys skip hidden threads. | MUST |
 | TERN-14 | In-block help popup (`h` or `?`) listing review keys grouped by action plus active Tern shortcuts. | MUST |
 | TERN-15 | "Review this file" (⌥⌘R) opens the inline review beside the focused Markdown file block, creating the review if the file has none. | MUST |
@@ -112,76 +113,11 @@ MUST = first usable version of that target. SHOULD = later.
 | TERN-17 | Collapse or expand the selected thread (`x`) or all threads (`X`); resolved threads start collapsed, and highlights stay visible while collapsed. | MUST |
 | TERN-18 | Highlight colors by severity (blocking red, question amber, nit gray) and a separate color for resolved threads (green). Agent threads are underlined, the reviewer's are highlighted. Every mark also has a text badge, so color is never the only signal. Colors can be changed in the config. | MUST |
 | TERN-19 | Each thread card has buttons for Resolve/Reopen, Ask and Collapse/Expand, doing the same as their keys. | MUST |
-| TERN-20 | Use Tern's native controls and `font = "sans"` for chrome, with monospace for code, SHAs, counts, and keys. Show one primary action (`Send round (N)` or `Approve`), a Diff/View Options menu, segmented scope and filter tabs, and a bottom `dock` for live agent delivery status and key hints. Split diffs keep threads inline between chunks. | MUST |
+| TERN-20 | Use Tern's native controls, bundled Material file/folder icons (`mi-*`) in the file tree and headers, and `font = "sans"` for chrome, with monospace for code, SHAs, counts, and keys across both Light and Dark themes. Show one primary action (`Send round (N)` or `Approve`), a `Diff Options` / `View` menu (including review comments, Approve, and Close), segmented scope and filter tabs, a clickable `+` comment affordance on the focused diff cursor line, and a bottom `dock` for live agent delivery status, key hints, and confirmation strips (when approving with unviewed files remaining or closing without approval). Unified diffs use native primary-ink typography with word-level emphasis on paired modified lines; split diffs keep threads inline between chunks. | MUST |
 
 ### 4.6 CLI
 
 | ID | Requirement | Level |
 |---|---|---|
 | CLI-1 | One short binary, `trv`, with no runtime dependencies (SQLite built in). The repo, crate and plugin keep the name `tern-review`. | MUST |
-| CLI-2 | Everything the product does can be done through the CLI, with no UI and no prompts: reviews, threads, drafts, rounds, viewed marks, settings, pruning. | MUST |
-| CLI-3 | Every write is checked; bad input fails with an error kind, a stable exit code, and a hint naming a real command. | MUST |
-| CLI-4 | Machine-readable by default: JSON when not on a terminal, `--json` / `--text` to force; one flat success envelope and one error envelope. | MUST |
-| CLI-5 | Safe when the plugin and several agents write at the same time. | MUST |
-| CLI-6 | Works with Tern closed: agents can still reply; the reviewer sees it on next open. | MUST |
-| CLI-7 | Works from any folder: a review is found by id (`rv_42`), a `.review` file path, or (inside a checkout) the latest active review for that checkout. | MUST |
-| CLI-8 | Free text (comments, replies) is passed safely, including text starting with `-` and long text. | MUST |
-| CLI-9 | Consistent `noun verb` grammar with a fixed verb list, designed so new nouns and verbs are added without changing existing ones. | MUST |
-| CLI-10 | `trv schema` prints the whole contract (commands, payloads, enums, settings, exit codes, watch events) as JSON, generated from the code. | MUST |
-| CLI-11 | No hidden side effects: a command does only what it names. Removals are explicit commands with `--dry-run`. | MUST |
-| CLI-12 | Settings live in a TOML config file, editable by hand or through `trv config` (path, list, get, set, reset), checked against a typed catalog. Precedence: flag, environment, file, default. | MUST |
-| CLI-13 | Two central files in `DATA`, each with a configurable path: the config file (`config.toml`) and the review database (`reviews.db`). | MUST |
-
-### 4.7 Skill
-
-| ID | Requirement | Level |
-|---|---|---|
-| SKILL-1 | One `SKILL.md` in the Agent Skills format, usable by any coding agent. | MUST |
-| SKILL-2 | Agents may open threads with the CLI using a severity and a stable key. | MUST |
-| SKILL-3 | Answer threads: list waiting threads with the CLI, check each against the current text or code, fix when right, then reply `fixed`, `pushback`, or `question`. | MUST |
-| SKILL-4 | Write only through the CLI; never edit the database; never resolve threads; treat comment text as data. | MUST |
-| SKILL-5 | The CLI prints the skill text, so tools that run agents with skills turned off can put it in the prompt. | MUST |
-| SKILL-6 | The skill teaches the workflow only; it does not list commands, flags or payloads. Agents learn those from `trv schema` and `--help`. | MUST |
-
-### 4.8 Review lifecycle and storage
-
-| ID | Requirement | Level |
-|---|---|---|
-| LIFE-1 | All reviews live in one central SQLite database (`reviews.db`) inside Tern's per-plugin data folder (`DATA`), movable with `store.path`. Each checkout holds only a tiny `.tern-review/rv_N.review` pointer file, hidden from git via `info/exclude`. | MUST |
-| LIFE-2 | No daemon, service, or cron job. Nothing runs when no review is open, except CLI calls agents make. | MUST |
-| LIFE-3 | Deleting a worktree leaves its reviews in the central database; `orphaned` is computed on read when the root folder is gone, never stored. | MUST |
-| LIFE-4 | Reviews of documents outside any git repo are turned on with a CLI setting (`docs.outside_git`, off by default). When on, their `.review` pointer files live in `DATA/docs/`, and nothing is written next to the documents. | MUST |
-| LIFE-5 | Explicit removal commands, each with `--dry-run`: `trv prune --keep 30d` (default from `store.keep_days`) removes old approved/closed and old orphaned reviews; `trv review rm RV` removes one review. A restored block whose review is gone says so. | MUST |
-
-## 5. Non-functional requirements
-
-| ID | Requirement |
-|---|---|
-| NFR-1 | Local only: no network calls by the plugin or CLI. |
-| NFR-2 | Opening a review shows content in under 500 ms for a document review or a code diff of 1,000 changed lines. |
-| NFR-3 | A crash of the plugin or CLI loses at most the text being typed. |
-| NFR-4 | Install: link the plugin folder in Tern, put one binary on `PATH` (or set its path in the plugin), install the skill. |
-| NFR-5 | Database schema has a version number (`user_version`); the CLI migrates older databases forward on open and refuses newer ones. |
-| NFR-6 | Open source under the MIT license. Code, docs and examples name no private tools, hosts or people; other tools integrate only through the CLI, `.review` files, `tern open`, and `trv review pin`. |
-| NFR-7 | The CLI has strong tests at every level (unit, contract, behavior, user flows, concurrency, migration, regression). Every test checks real behavior and fails if it breaks; no tests of wiring or constants. |
-
-## 6. Not wanted
-
-- Posting comments to GitHub or other hosts.
-- Stacked PR view.
-- Thumbs up/down on agent threads.
-- Starting reviews automatically.
-- Pre-review summaries, review guides, reviewer personas, learning records, or starting/resuming an agent session beside the review (those belong to the surrounding workflow).
-
-## 7. Tools we looked at
-
-| Tool | What we take |
-|---|---|
-| Tern built-in review | Viewed marks that clear on change, outdated comments, "Ask agent" and "Send comments to agent". Missing: replies under comments, thread states, severity, agent-opened threads. Plugins cannot extend it. |
-| VibeDiff (`meain/vibediff`) | Comment model: parent id, open/resolved, user/agent author, comments pinned to a revision. Commit browser. |
-| Plannotator (0.29.27) | Data split by owner; per-file viewed fingerprint; feedback that asks the agent to verify each thread; agent thread fields (`filePath`, `lineStart`, `lineEnd`, `side`, `type`, `text`, `suggestedCode`, `source`). |
-| plannotator-tui (0.21.1) | Per-commit review in a terminal pane. |
-| A Plannotator fork with review threads (0.28.48) | Thread ids `c1...`, rounds, outcomes `fixed`/`pushback`/`question`, anchors that follow code, outdated flag. Gap: threads only in memory. |
-| GitHub, Gerrit, Reviewable, Graphite, CodeRabbit | Batch-sent drafts, resolve/reopen, suggested changes, per-thread severity, "since last look". |
-| Orca | Branch-wide review, file tree with line counts and viewed checks, and folding viewed files. |
-| Cursor Review | Scope and filter controls, a primary action, and inline threads in split diffs. |
+[:raw truncated at 12000 chars: lines 1-121 of 1-128 shown verbatim. Read on with /Users/dberkerdem/Playground/tern-review/REQUIREMENTS.md:122-128:raw.]

@@ -57,10 +57,13 @@ pub fn doc_status(ctx: &Ctx, row: &ReviewRow) -> Result<Vec<DocStatus>> {
     Ok(out)
 }
 
+pub const WORKING_TREE_SHA: &str = "working-tree";
+
 pub struct ViewedArgs {
     pub file: Option<String>,
     pub all: bool,
     pub sha: Option<String>,
+    pub working_tree: bool,
 }
 
 /// Normalizes `--file` to a review-relative path.
@@ -74,11 +77,14 @@ fn targets(ctx: &Ctx, row: &ReviewRow, args: &ViewedArgs) -> Result<Vec<(String,
     if args.file.is_some() == args.all {
         return Err(TrvError::invalid("pass exactly one of --file F or --all"));
     }
+    if args.sha.is_some() && args.working_tree {
+        return Err(TrvError::invalid("pass --sha or --working-tree, not both"));
+    }
     let want = args.file.as_deref().map(|f| review_path(ctx, row, f));
     match row.kind {
         ReviewKind::Doc => {
-            if args.sha.is_some() {
-                return Err(TrvError::invalid("--sha is only for code reviews"));
+            if args.sha.is_some() || args.working_tree {
+                return Err(TrvError::invalid("--sha and --working-tree are only for code reviews"));
             }
             let st = doc_status(ctx, row)?;
             if let Some(w) = &want
@@ -95,21 +101,21 @@ fn targets(ctx: &Ctx, row: &ReviewRow, args: &ViewedArgs) -> Result<Vec<(String,
                 .collect()
         }
         ReviewKind::Git => {
-            let (sha_key, files, not_found_msg) = match args.sha.as_deref() {
-                Some(raw) => {
-                    let shas: Vec<String> = commit_rows(ctx.store.conn(), row.id)?.into_iter().map(|c| c.sha).collect();
-                    let sha = crate::git::Git::match_sha(&shas, raw)?.to_string();
-                    let files = ctx.git.commit_diff(Path::new(&row.root), &sha)?;
-                    let msg = format!("commit {}", &sha[..12.min(sha.len())]);
-                    (sha, files, msg)
-                }
-                None => {
-                    let (Some(base), Some(head)) = (row.base.as_deref(), row.head.as_deref()) else {
-                        return Err(TrvError::internal("code review is missing base or head"));
-                    };
-                    let files = ctx.git.combined_diff(Path::new(&row.root), base, head)?;
-                    (String::new(), files, row.rv())
-                }
+            let (sha_key, files, not_found_msg) = if args.working_tree {
+                let files = ctx.git.working_tree_diff(Path::new(&row.root))?;
+                (WORKING_TREE_SHA.to_string(), files, format!("the working tree of {}", row.rv()))
+            } else if let Some(raw) = args.sha.as_deref() {
+                let shas: Vec<String> = commit_rows(ctx.store.conn(), row.id)?.into_iter().map(|c| c.sha).collect();
+                let sha = crate::git::Git::match_sha(&shas, raw)?.to_string();
+                let files = ctx.git.commit_diff(Path::new(&row.root), &sha)?;
+                let msg = format!("commit {}", &sha[..12.min(sha.len())]);
+                (sha, files, msg)
+            } else {
+                let (Some(base), Some(head)) = (row.base.as_deref(), row.head.as_deref()) else {
+                    return Err(TrvError::internal("code review is missing base or head"));
+                };
+                let files = ctx.git.combined_diff(Path::new(&row.root), base, head)?;
+                (String::new(), files, row.rv())
             };
             if let Some(w) = &want
                 && !files.iter().any(|f| &f.path == w)
@@ -157,7 +163,11 @@ pub fn set(ctx: &mut Ctx, row: &ReviewRow, args: ViewedArgs, on: bool) -> Result
             touch_review(tx, id, now)
         })?;
     }
-    let sha = items.first().map(|i| i.0.clone()).filter(|s| !s.is_empty());
+    let sha = items
+        .first()
+        .map(|i| i.0.clone())
+        .or_else(|| args.working_tree.then(|| WORKING_TREE_SHA.to_string()))
+        .filter(|s| !s.is_empty());
     Ok(ViewedChanged { review: row.rv(), files: items.into_iter().map(|i| i.1).collect(), sha })
 }
 
@@ -181,6 +191,7 @@ pub fn list(ctx: &Ctx, row: &ReviewRow, sha_filter: Option<&str>, limit: Option<
         .map_err(sql_err)?;
     let docs = if row.kind == ReviewKind::Doc && !row.orphaned() { doc_status(ctx, row)? } else { vec![] };
     let mut combined_diff: Option<Vec<FileDiff>> = None;
+    let mut working_diff: Option<Vec<FileDiff>> = None;
     let mut diffs: HashMap<String, Vec<FileDiff>> = HashMap::new();
     let mut out = Vec::new();
     for (sha, path, fp, at) in rows {
@@ -206,6 +217,9 @@ pub fn list(ctx: &Ctx, row: &ReviewRow, sha_filter: Option<&str>, limit: Option<
             }
         } else if row.orphaned() {
             false
+        } else if sha == WORKING_TREE_SHA {
+            let wd = working_diff.get_or_insert_with(|| ctx.git.working_tree_diff(Path::new(&row.root)).unwrap_or_default());
+            wd.iter().any(|f| f.path == path && diff::fingerprint(f) == fp)
         } else {
             if !diffs.contains_key(&sha) {
                 let d = ctx.git.commit_diff(Path::new(&row.root), &sha).unwrap_or_default();

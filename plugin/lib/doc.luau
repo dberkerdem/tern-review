@@ -527,11 +527,11 @@ local function verb(s: State, name: string, id: string?)
 		s.help = not s.help
 	elseif name == "agent_next" or name == "agent_prev" then
 		local nt = model.step(ordered(s), s.sel, if name == "agent_next" then 1 else -1, function(x)
-			return x.author == "agent" and model.visible(x, s.filter)
+			return model.needs_attention(x) and model.visible(x, s.filter)
 		end)
 		if nt then
-			select(s, nt.id, true)
 			s.open[nt.id] = true
+			select(s, nt.id, true)
 		end
 	end
 end
@@ -551,12 +551,35 @@ end
 
 local function step_thread(s: State, dir: number, agent_only: boolean)
 	local nt = model.step(ordered(s), s.sel, dir, function(x)
-		return model.visible(x, s.filter) and (not agent_only or x.author == "agent")
+		return model.visible(x, s.filter) and (not agent_only or model.needs_attention(x))
 	end)
 	if nt then
-		select(s, nt.id, true)
 		s.open[nt.id] = true
+		select(s, nt.id, true)
 	end
+end
+
+local function goto_next_unviewed(s: State)
+	if not (s.data and s.data.documents) then
+		return
+	end
+	local docs = s.data.documents
+	local n = #docs
+	if n == 0 then
+		return
+	end
+	local cur = doc_index(s, current_path(s)) or 0
+	for offset = 1, n do
+		local i = ((cur + offset - 1) % n) + 1
+		local d = docs[i]
+		if not d.viewed then
+			s.sel = nil
+			s.active_path = d.path
+			s.reveal = doc_node_prefix(s, i) .. ".fh-" .. tostring(i)
+			return
+		end
+	end
+	s.cx:toast("info", "All files viewed")
 end
 
 local function step_file(s: State, dir: number)
@@ -617,6 +640,10 @@ local function key(s: State, k: Key, cx: BlockCx): boolean?
 			s.confirm = nil
 			write(s, { "review", "close", s.rv, "--state", "approved" })
 			return true
+		elseif k.name == "enter" and s.confirm == "close" and s.rv and not read_only(s) then
+			s.confirm = nil
+			write(s, { "review", "close", s.rv, "--state", "closed" })
+			return true
 		end
 	end
 	local ro = read_only(s)
@@ -633,6 +660,8 @@ local function key(s: State, k: Key, cx: BlockCx): boolean?
 		step_file(s, 1)
 	elseif ch == "K" then
 		step_file(s, -1)
+	elseif ch == "u" then
+		goto_next_unviewed(s)
 	elseif ch == "x" then
 		verb(s, "toggle")
 	elseif ch == "X" then
@@ -767,8 +796,31 @@ local function view(s: State, _cx: BlockCx): BlockView
 	local colors = act.colors()
 	local ord = ordered(s)
 	local agent_idx, agent_total = model.position(ord, s.sel, function(t)
-		return t.author == "agent" and model.visible(t, s.filter)
+		return model.needs_attention(t) and model.visible(t, s.filter)
 	end)
+	local unread_total = 0
+	for _, t in ord do
+		if t.unread > 0 then
+			unread_total += t.unread
+		end
+	end
+
+	local menu_items: { any } = {
+		{ id = "collapse_all", label = "Collapse all threads", keys = { "X" } },
+		{ id = "expand_all", label = "Expand all threads" },
+		{ id = "mark_all_viewed", label = "Mark all viewed", keys = { "V" } },
+		"-",
+		{ id = "refresh", label = "Refresh" },
+		{ id = "help", label = "Keyboard shortcuts", keys = { "?" } },
+		"-",
+	}
+	if ro then
+		table.insert(menu_items, { id = "reopen", label = "Reopen review", icon = "repeat" })
+	else
+		table.insert(menu_items, { id = "review_comment", label = "Add review comment", icon = "message" })
+		table.insert(menu_items, { id = "approve", label = "Approve review", icon = "check" })
+		table.insert(menu_items, { id = "close_review", label = "Close review", icon = "x", danger = true })
+	end
 
 	local header = ui_kit.header({
 		title = tostring(r.title or (docs[1] and docs[1].path) or r.id),
@@ -778,16 +830,10 @@ local function view(s: State, _cx: BlockCx): BlockView
 		round = r.round,
 		agent_index = agent_idx,
 		agent_total = agent_total,
+		unread_total = unread_total,
 		show_agent_nav = agent_total > 0,
 		menu_label = "View",
-		menu_items = ({
-			{ id = "collapse_all", label = "Collapse all threads", keys = { "X" } },
-			{ id = "expand_all", label = "Expand all threads" },
-			{ id = "mark_all_viewed", label = "Mark all viewed", keys = { "V" } },
-			"-",
-			{ id = "refresh", label = "Refresh" },
-			{ id = "help", label = "Keyboard shortcuts", keys = { "?" } },
-		} :: { any }),
+		menu_items = menu_items,
 		sending = s.ask ~= nil and s.ask.status == "sending",
 	})
 
@@ -877,7 +923,6 @@ local function view(s: State, _cx: BlockCx): BlockView
 		local kids: { Node } = {
 			ui_kit.file_header({
 				path = d.path,
-				icon = if d.media then "file-image" else "markdown",
 				thread_count = doc_counts[d.path] or 0,
 				viewed = d.viewed == true,
 				foldable = false,
@@ -933,7 +978,7 @@ local function view(s: State, _cx: BlockCx): BlockView
 		local folders = model.build_file_tree(entries, threads(s), s.filter)
 		ensure_open_dirs(folders, s.open_dirs)
 		local doc_sidebar = ui.node("col", { key = "side", gap = "xs" }, {
-			ui_kit.viewed_meter(r.counts.files_viewed, r.counts.files_total),
+			ui_kit.viewed_meter(r.counts.files_viewed, r.counts.files_total, "next_unviewed"),
 			ui_kit.file_tree(folders, {
 				active_path = current_path(s),
 				open_dirs = s.open_dirs,
@@ -963,6 +1008,14 @@ local function view(s: State, _cx: BlockCx): BlockView
 			confirm_action = "confirm_approve",
 			cancel_action = "cancel_confirm",
 			tone = "warning",
+		})
+	elseif s.confirm == "close" and not ro then
+		confirm_node = ui_kit.confirm_strip({
+			title = "Close this review without approving?",
+			confirm_label = "Close review",
+			confirm_action = "confirm_close",
+			cancel_action = "cancel_confirm",
+			tone = "error",
 		})
 	end
 
@@ -1043,6 +1096,9 @@ local function event(s: State, ev: UiEvent, cx: BlockCx)
 			s.first = true
 			load(s)
 			return
+		elseif name == "next_unviewed" then
+			goto_next_unviewed(s)
+			return
 		elseif name == "open_file" and val and s.data then
 			act.open_place(s.cx, s.data.review.root .. "/" .. val, 1)
 			return
@@ -1074,8 +1130,15 @@ local function event(s: State, ev: UiEvent, cx: BlockCx)
 		elseif name == "confirm_approve" and s.rv then
 			s.confirm = nil
 			write(s, { "review", "close", s.rv, "--state", "approved" })
+		elseif name == "close_review" and s.rv then
+			s.confirm = "close"
+		elseif name == "confirm_close" and s.rv then
+			s.confirm = nil
+			write(s, { "review", "close", s.rv, "--state", "closed" })
 		elseif name == "mark_all_viewed" then
 			M.viewed(s, true)
+		elseif name == "review_comment" then
+			new_comment(s, nil, nil, nil, nil)
 		elseif name == "file_comment" and val then
 			new_comment(s, val, nil, nil, nil)
 		elseif name == "toggle_viewed" and val then
@@ -1231,6 +1294,8 @@ function M.define()
 							end
 						end
 					end
+				elseif string.sub(target, 1, 5) == "main." then
+					id = target
 				elseif string.sub(target, 1, 1) == "h" or string.sub(target, 1, 1) == "d" then
 					local di = tonumber(string.sub(target, 2))
 					if di then

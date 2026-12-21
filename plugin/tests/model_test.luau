@@ -141,7 +141,39 @@ do
 	eq(has(git, "[ / ]"), true, "git has commit keys")
 	eq(has(doc, "b"), true, "doc has sidebar toggle key")
 	eq(has(git, "b"), true, "git has sidebar toggle key")
+	eq(has(doc, "u"), true, "doc has next unviewed file key")
+	eq(has(git, "u"), true, "git has next unviewed file key")
 	eq(has(doc, "h / ?"), true, "help key listed")
+end
+
+-- File and folder Material icon mapping.
+do
+	eq(model.file_icon("src/main.rs"), "mi-rust", ".rs icon")
+	eq(model.file_icon("src/app.ts"), "mi-typescript", ".ts icon")
+	eq(model.file_icon("src/view.tsx"), "mi-react-ts", ".tsx icon")
+	eq(model.file_icon("plugin/lib/model.luau"), "mi-luau", ".luau icon")
+	eq(model.file_icon("docs/guide.md"), "mi-markdown", ".md icon")
+	eq(model.file_icon("deploy/Dockerfile"), "mi-docker", "Dockerfile icon")
+	eq(model.file_icon("Cargo.toml"), "mi-rust", "Cargo.toml icon")
+	eq(model.file_icon("Cargo.lock"), "mi-lock", "Cargo.lock icon")
+	eq(model.file_icon("assets/logo.png"), "mi-image", "image icon")
+	eq(model.file_icon("notes/spec.pdf"), "mi-pdf", "pdf icon")
+	eq(model.file_icon("weird/file.unknownext"), "file-code", "unknown extension fallback")
+
+	eq(model.folder_icon("src", false), "mi-folder-src", "src folder closed")
+	eq(model.folder_icon("src", true), "mi-folder-src-open", "src folder open")
+	eq(model.folder_icon("tests", false), "mi-folder-test", "tests folder closed")
+	eq(model.folder_icon("tests", true), "mi-folder-test-open", "tests folder open")
+	eq(model.folder_icon("docs/work", false), "mi-folder-docs", "compacted folder falls back to head")
+	eq(model.folder_icon("misc", false), "folder", "unknown folder closed fallback")
+	eq(model.folder_icon("misc", true), "folder-open", "unknown folder open fallback")
+end
+
+-- Smart attention predicate: agent-authored threads and reviewer threads with unread replies.
+do
+	eq(model.needs_attention(t("c1", "agent", "a.rs", 1, { unread = 0 })), true, "agent thread needs attention")
+	eq(model.needs_attention(t("c2", "reviewer", "a.rs", 1, { unread = 2 })), true, "reviewer thread with unread needs attention")
+	eq(model.needs_attention(t("c3", "reviewer", "a.rs", 1, { unread = 0 })), false, "reviewer thread without unread does not need attention")
 end
 
 -- Links.

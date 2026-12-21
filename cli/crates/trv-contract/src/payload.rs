@@ -206,6 +206,12 @@ pub struct ReviewShow {
     /// Code reviews: parsed hunks of the combined branch diff (`--combined`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub combined_diff: Option<Vec<FileDiff>>,
+    /// Code reviews: files changed in the working tree (staged, unstaged, untracked).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub working_files: Option<Vec<CommitFile>>,
+    /// Code reviews: parsed hunks of the working-tree diff (`--working-tree`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub working_diff: Option<Vec<FileDiff>>,
     /// Code reviews: sha of the newest commit at the reviewer's last look (`review seen`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_look: Option<String>,

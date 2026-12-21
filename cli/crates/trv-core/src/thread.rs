@@ -17,6 +17,7 @@ pub struct AddArgs {
     pub occurrence: Option<usize>,
     pub range: Option<String>,
     pub sha: Option<String>,
+    pub working_tree: bool,
     pub side: Option<Side>,
     pub lines: Option<String>,
     pub severity: Option<Severity>,
@@ -77,17 +78,20 @@ fn parse_lines(raw: &str) -> Result<(u32, u32)> {
 /// re-anchors that document to the text on disk, so offsets agree.
 fn resolve_anchor(ctx: &Ctx, row: &ReviewRow, a: &AddArgs) -> Result<(NewAnchor, Option<DocPlan>)> {
     let text_flags = a.quote.is_some() || a.range.is_some();
-    let git_flags = a.sha.is_some() || a.side.is_some() || a.lines.is_some();
+    let git_flags = a.sha.is_some() || a.working_tree || a.side.is_some() || a.lines.is_some();
     if a.occurrence.is_some() && a.quote.is_none() {
         return Err(TrvError::invalid("--occurrence goes with --quote"));
     }
     if a.quote.is_some() && a.range.is_some() {
         return Err(TrvError::invalid("pass --quote or --range, not both"));
     }
+    if a.sha.is_some() && a.working_tree {
+        return Err(TrvError::invalid("pass --sha or --working-tree, not both"));
+    }
     match row.kind {
         ReviewKind::Doc => {
             if git_flags {
-                return Err(TrvError::invalid("--sha, --side and --lines are for code reviews; use --quote or --range"));
+                return Err(TrvError::invalid("--sha, --working-tree, --side and --lines are for code reviews; use --quote or --range"));
             }
             let docs = viewed::documents(ctx.store.conn(), row.id)?;
             let path = match &a.file {
@@ -122,15 +126,50 @@ fn resolve_anchor(ctx: &Ctx, row: &ReviewRow, a: &AddArgs) -> Result<(NewAnchor,
         }
         ReviewKind::Git => {
             if text_flags {
-                return Err(TrvError::invalid("--quote and --range are for document reviews; use --file --side --lines [--sha]"));
+                return Err(TrvError::invalid("--quote and --range are for document reviews; use --file --side --lines [--sha|--working-tree]"));
             }
             let Some(f) = &a.file else {
                 if git_flags {
-                    return Err(TrvError::invalid("--sha, --side and --lines need --file"));
+                    return Err(TrvError::invalid("--sha, --working-tree, --side and --lines need --file"));
                 }
                 return Ok((NewAnchor::review(), None));
             };
             let path = review_path(ctx, row, f);
+            if a.working_tree {
+                let files = ctx.git.working_tree_diff(Path::new(&row.root))?;
+                let Some(fd) = files.iter().find(|d| d.path == path || d.old_path.as_deref() == Some(path.as_str())) else {
+                    return Err(TrvError::not_found(format!("file '{path}' is not changed in the working tree of {}", row.rv()))
+                        .hint(format!("Run `trv review show {} --working-tree` to see changed files.", row.rv())));
+                };
+                let Some(lines) = &a.lines else {
+                    if a.side.is_some() {
+                        return Err(TrvError::invalid("--side goes with --lines"));
+                    }
+                    return Ok((NewAnchor { kind: AnchorKind::File, path: Some(fd.path.clone()), sha: None, ..NewAnchor::review() }, None));
+                };
+                let side = a.side.ok_or_else(|| TrvError::invalid("--lines needs --side new or --side old"))?;
+                let (x, y) = parse_lines(lines)?;
+                let quote = diff::quote_lines(fd, side, x, y).ok_or_else(|| {
+                    TrvError::invalid(format!(
+                        "lines {x}-{y} are not all in the diff of {} on the {side} side; comment on changed or context lines",
+                        fd.path
+                    ))
+                    .hint(format!("Run `trv review show {} --working-tree` to see the hunks.", row.rv()))
+                })?;
+                return Ok((
+                    NewAnchor {
+                        kind: AnchorKind::Lines,
+                        path: Some(fd.path.clone()),
+                        quote: Some(quote),
+                        at: None,
+                        sha: None,
+                        side: Some(side),
+                        line_start: Some(x as i64),
+                        line_end: Some(y as i64),
+                    },
+                    None,
+                ));
+            }
             let Some(raw_sha) = &a.sha else {
                 let Some(lines) = &a.lines else {
                     if a.side.is_some() {

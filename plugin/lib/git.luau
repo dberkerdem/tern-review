@@ -11,7 +11,7 @@ local ui_kit = require("./ui_kit")
 local ui = tern.ui
 local M = {}
 
-type Scope = "combined" | "commits"
+type Scope = "combined" | "working" | "commits"
 
 type Row = {
 	key: string,
@@ -74,6 +74,8 @@ export type State = {
 	waiting_agent: boolean,
 	scroll: string?,
 	pending_goto: string?,
+	pending_thread: string?,
+	advance_after_viewed: string?,
 }
 
 local function threads(s: State): { model.Thread }
@@ -100,6 +102,8 @@ local function active_files(s: State): { model.FileEntry }
 	end
 	if s.scope == "combined" then
 		return s.data.combined_files or {}
+	elseif s.scope == "working" then
+		return s.data.working_files or {}
 	end
 	local c = s.data.commits[s.commit]
 	return if c and c.files then c.files else {}
@@ -119,8 +123,15 @@ end
 local function positions(s: State): { [string]: number }
 	local p: { [string]: number } = {}
 	if s.data then
-		for fi, f in (s.data.combined_files or {}) :: { any } do
+		local primary = if s.scope == "working" then s.data.working_files else s.data.combined_files
+		local secondary = if s.scope == "working" then s.data.combined_files else s.data.working_files
+		for fi, f in (primary or {}) :: { any } do
 			p[f.path] = fi
+		end
+		for fi, f in (secondary or {}) :: { any } do
+			if p[f.path] == nil then
+				p[f.path] = 5000 + fi
+			end
 		end
 		for ci, c in (s.data.commits or {}) :: { any } do
 			for fi, f in (c.files or {}) :: { any } do
@@ -143,9 +154,33 @@ local function collapsed(s: State, t: model.Thread): boolean
 	return s.all_collapsed or t.status == "resolved"
 end
 
+local function working_path_in_scope(s: State, path: string?): boolean
+	if not path then
+		return false
+	end
+	if s.data and s.data.working_files then
+		for _, f in s.data.working_files :: { any } do
+			if f.path == path then
+				return true
+			end
+		end
+	end
+	if s.diff then
+		for _, f in s.diff :: { any } do
+			if f.path == path then
+				return true
+			end
+		end
+	end
+	return false
+end
+
 local function scope_matches(s: State, t: model.Thread): boolean
 	if t.anchor.kind == "review" then
 		return true
+	end
+	if s.scope == "working" then
+		return t.anchor.sha == nil and working_path_in_scope(s, t.anchor.path)
 	end
 	return model.thread_matches_scope(t, s.scope, if s.scope == "commits" then cur_sha(s) else nil)
 end
@@ -242,19 +277,84 @@ local function build_rows(s: State)
 	end
 end
 
-local function jump_to_file(s: State, path: string)
+local function focus_file(s: State, path: string)
 	s.file_folded[path] = false
 	s.anchor = nil
+	local file_key: string? = nil
 	for i, r in s.rows do
-		if r.path == path and r.kind == "line" then
-			s.cursor = i
-			s.scroll = r.key
-			return
+		if r.path == path then
+			if r.kind == "file" and not file_key then
+				file_key = r.key
+			elseif r.kind == "line" then
+				s.cursor = i
+				s.scroll = file_key or r.key
+				return
+			end
 		end
 	end
-	for _, r in s.rows do
-		if r.path == path and r.kind == "file" then
-			s.scroll = r.key
+	if file_key then
+		s.scroll = file_key
+	end
+end
+
+local function jump_to_file(s: State, path: string)
+	focus_file(s, path)
+end
+
+local function find_next_unviewed(s: State, from_path: string?): string?
+	local files = active_files(s)
+	local n = #files
+	if n == 0 then
+		return nil
+	end
+	local cur_path = from_path or (s.rows[s.cursor] and s.rows[s.cursor].path)
+	local cur_idx = 0
+	for i, f in files do
+		if f.path == cur_path then
+			cur_idx = i
+			break
+		end
+	end
+	for step = 1, n do
+		local idx = ((cur_idx + step - 1) % n) + 1
+		local f = files[idx]
+		if not f.viewed then
+			return f.path
+		end
+	end
+	return nil
+end
+
+local function goto_next_unviewed(s: State)
+	local next_path = find_next_unviewed(s, nil)
+	if next_path then
+		focus_file(s, next_path)
+	else
+		s.cx:toast("info", "All files viewed")
+	end
+end
+
+local function move_cursor_to_thread(s: State, t: model.Thread)
+	local a = t.anchor
+	if not a.path then
+		return
+	end
+	if a.kind == "lines" and a.line_end then
+		local target = a.line_end
+		for i, r in s.rows do
+			if r.kind == "line" and r.path == a.path then
+				if (a.side == "old" and r.old == target) or (a.side ~= "old" and r.new == target) then
+					s.cursor = i
+					s.anchor = nil
+					return
+				end
+			end
+		end
+	end
+	for i, r in s.rows do
+		if r.kind == "line" and r.path == a.path then
+			s.cursor = i
+			s.anchor = nil
 			return
 		end
 	end
@@ -270,18 +370,22 @@ load = function(s: State)
 		return
 	end
 	s.loading = true
+	local was_first = s.first
+	local req_scope = s.scope
 	local target = s.rv or s.pointer
 	local args = { "review", "show", target }
-	if s.scope == "combined" then
+	if req_scope == "combined" then
 		table.insert(args, "--combined")
+	elseif req_scope == "working" then
+		table.insert(args, "--working-tree")
 	end
-	if s.first then
+	if was_first then
 		table.insert(args, "--refresh")
 	end
-	if s.since then
+	if s.since and req_scope ~= "working" then
 		table.insert(args, "--since-last-look")
 	end
-	local want = if s.scope == "commits" then cur_sha(s) else nil
+	local want = if req_scope == "commits" then cur_sha(s) else nil
 	if want then
 		table.insert(args, "--sha")
 		table.insert(args, want)
@@ -317,9 +421,27 @@ load = function(s: State)
 		elseif s.commit < 1 or s.commit > #out.commits then
 			s.commit = math.max(1, #out.commits)
 		end
-		if s.scope == "combined" then
-			s.diff = out.combined_diff or {}
+		if was_first and s.scope == "combined" and #out.commits == 0 and out.working_files and #out.working_files > 0 then
+			s.scope = "working"
+			s.diff = nil
 			s.diff_sha = nil
+			s.again = true
+		elseif s.scope == "combined" then
+			if req_scope == "combined" then
+				s.diff = out.combined_diff or {}
+				s.diff_sha = nil
+			else
+				s.diff = nil
+				s.again = true
+			end
+		elseif s.scope == "working" then
+			if req_scope == "working" then
+				s.diff = out.working_diff or {}
+				s.diff_sha = nil
+			else
+				s.diff = nil
+				s.again = true
+			end
 		else
 			local c = out.commits[s.commit]
 			if c and c.diff then
@@ -342,6 +464,20 @@ load = function(s: State)
 			local target_path = s.pending_goto :: string
 			s.pending_goto = nil
 			jump_to_file(s, target_path)
+		elseif s.pending_thread then
+			local pt = find(s, s.pending_thread)
+			s.pending_thread = nil
+			if pt then
+				move_cursor_to_thread(s, pt)
+				s.scroll = "t-" .. pt.id
+			end
+		elseif s.advance_after_viewed then
+			local from_path = s.advance_after_viewed :: string
+			s.advance_after_viewed = nil
+			local next_path = find_next_unviewed(s, from_path)
+			if next_path then
+				focus_file(s, next_path)
+			end
 		end
 		s.cx:render()
 		if s.again then
@@ -353,7 +489,7 @@ end
 
 local function set_scope(s: State, scope: Scope, commit_idx: number?)
 	local target_commit = commit_idx or s.commit
-	if s.scope == scope and (scope == "combined" or target_commit == s.commit) then
+	if s.scope == scope and (scope ~= "commits" or target_commit == s.commit) then
 		return
 	end
 	s.scope = scope
@@ -396,17 +532,44 @@ local function select(s: State, id: string?)
 		if t.anchor.path then
 			s.file_folded[t.anchor.path] = false
 		end
+		local switched = false
 		if t.anchor.sha and s.data then
 			if s.scope ~= "commits" or t.anchor.sha ~= cur_sha(s) then
 				for i, c in s.data.commits do
 					if c.sha == t.anchor.sha then
+						s.pending_thread = t.id
 						set_scope(s, "commits", i)
+						switched = true
 						break
 					end
 				end
 			end
-		elseif t.anchor.kind == "lines" and t.anchor.sha == nil and s.scope ~= "combined" then
-			set_scope(s, "combined")
+		elseif t.anchor.kind ~= "review" and t.anchor.sha == nil then
+			if s.scope == "working" and working_path_in_scope(s, t.anchor.path) then
+				-- already in working scope
+			elseif s.scope ~= "combined" then
+				local in_combined = false
+				if s.data and s.data.combined_files and t.anchor.path then
+					for _, f in s.data.combined_files :: { any } do
+						if f.path == t.anchor.path then
+							in_combined = true
+							break
+						end
+					end
+				end
+				if not in_combined and working_path_in_scope(s, t.anchor.path) then
+					s.pending_thread = t.id
+					set_scope(s, "working")
+					switched = true
+				else
+					s.pending_thread = t.id
+					set_scope(s, "combined")
+					switched = true
+				end
+			end
+		end
+		if not switched then
+			move_cursor_to_thread(s, t)
 		end
 	end
 	if id then
@@ -462,7 +625,9 @@ local function save_compose(s: State)
 		if c.path then
 			table.insert(args, "--file")
 			table.insert(args, c.path)
-			if s.scope == "commits" then
+			if s.scope == "working" then
+				table.insert(args, "--working-tree")
+			elseif s.scope == "commits" then
 				local sha = cur_sha(s)
 				if sha then
 					table.insert(args, "--sha")
@@ -585,7 +750,7 @@ end
 
 local function step_thread(s: State, dir: number)
 	local nt = model.step(ordered(s), s.sel, dir, function(x)
-		return x.author == "agent" and model.visible(x, s.filter)
+		return model.needs_attention(x) and model.visible(x, s.filter)
 	end)
 	if nt then
 		select(s, nt.id)
@@ -603,7 +768,9 @@ local function viewed(s: State, all: boolean, target_path: string?)
 	end
 	if all then
 		local args = { "viewed", "set", s.rv :: string, "--all" }
-		if sha then
+		if s.scope == "working" then
+			table.insert(args, "--working-tree")
+		elseif sha then
 			table.insert(args, "--sha")
 			table.insert(args, sha)
 		end
@@ -617,12 +784,18 @@ local function viewed(s: State, all: boolean, target_path: string?)
 	end
 	local on = viewed_map(s)[path] == true
 	local args = { "viewed", if on then "unset" else "set", s.rv :: string, "--file", path }
-	if sha then
+	if s.scope == "working" then
+		table.insert(args, "--working-tree")
+	elseif sha then
 		table.insert(args, "--sha")
 		table.insert(args, sha)
 	end
 	s.file_folded[path] = nil
-	write(s, args)
+	write(s, args, nil, if not on and s.fold_viewed
+		then function()
+			s.advance_after_viewed = path
+		end
+		else nil)
 end
 
 local function verb(s: State, name: string, id: string?)
@@ -715,6 +888,10 @@ local function key(s: State, k: Key, cx: BlockCx): boolean?
 			s.confirm = nil
 			write(s, { "review", "close", s.rv :: string, "--state", "approved" })
 			return true
+		elseif k.name == "enter" and s.confirm == "close" and s.rv and not read_only(s) then
+			s.confirm = nil
+			write(s, { "review", "close", s.rv :: string, "--state", "closed" })
+			return true
 		end
 	end
 	local ch = k.text or k.name
@@ -735,8 +912,10 @@ local function key(s: State, k: Key, cx: BlockCx): boolean?
 		step_file(s, 1)
 	elseif ch == "K" then
 		step_file(s, -1)
+	elseif ch == "u" then
+		goto_next_unviewed(s)
 	elseif ch == "]" then
-		if s.scope == "combined" then
+		if s.scope ~= "commits" then
 			if s.data and #s.data.commits > 0 then
 				set_scope(s, "commits", 1)
 			end
@@ -744,7 +923,7 @@ local function key(s: State, k: Key, cx: BlockCx): boolean?
 			show_commit(s, s.commit + 1)
 		end
 	elseif ch == "[" then
-		if s.scope == "combined" then
+		if s.scope ~= "commits" then
 			if s.data and #s.data.commits > 0 then
 				set_scope(s, "commits", #s.data.commits)
 			end
@@ -813,7 +992,8 @@ local function num(n: number?): string
 	return if n then string.format("%4d", n) else "    "
 end
 
-local function line_node(s: State, r: Row, i: number, lo: number, hi: number): Node
+local function line_node(s: State, r: Row, i: number, lo: number, hi: number, ro: boolean): Node
+	local cursor_row = i == s.cursor and not ro and not s.compose and (s.anchor == nil or s.anchor == s.cursor)
 	local sign = if r.lk == "add" then "+" elseif r.lk == "del" then "-" else " "
 	local num_tok = if r.lk == "add" then "success mono" elseif r.lk == "del" then "error mono" else "dim mono"
 	local role = "trv-line"
@@ -825,7 +1005,7 @@ local function line_node(s: State, r: Row, i: number, lo: number, hi: number): N
 	if s.wrap then
 		role ..= " trv-wrap"
 	end
-	if i == s.cursor then
+	if i == s.cursor and not cursor_row then
 		role ..= " trv-cursor"
 	end
 	if s.anchor and i >= lo and i <= hi then
@@ -844,6 +1024,18 @@ local function line_node(s: State, r: Row, i: number, lo: number, hi: number): N
 	else
 		table.insert(spans, ui.span(r.text or ""))
 	end
+	if cursor_row then
+		local text_node = ui_kit.keyed(ui.text(spans), "text", { role = role, actions = { click = "line=" .. tostring(i) } })
+		local plus_btn = ui.button("", {
+			key = "add",
+			icon = "plus",
+			size = "sm",
+			variant = "quiet",
+			title = "Comment on line (c)",
+			actions = { click = "comment_cursor" },
+		})
+		return ui.node("row", { key = r.key, role = "trv-cursor-row", align = "center", gap = "none" }, { text_node, plus_btn })
+	end
 	return ui_kit.keyed(ui.text(spans), r.key, { role = role, actions = { click = "line=" .. tostring(i) } })
 end
 
@@ -854,6 +1046,9 @@ local function media_pair(s: State, f: any, key: string): Node?
 	if s.scope == "commits" and s.diff_sha then
 		old_rev = (s.diff_sha :: string) .. "^"
 		new_rev = s.diff_sha
+	elseif s.scope == "working" then
+		old_rev = "HEAD"
+		new_rev = nil
 	else
 		old_rev = s.data.review.base
 		new_rev = s.data.review.head
@@ -862,7 +1057,7 @@ local function media_pair(s: State, f: any, key: string): Node?
 	if f.status ~= "added" and old_rev then
 		table.insert(kids, ui.node("media", { key = "old", path = root .. "/" .. (f.old_path or f.path), rev = old_rev, link = key }))
 	end
-	if f.status ~= "deleted" and new_rev then
+	if f.status ~= "deleted" and (new_rev or s.scope == "working") then
 		table.insert(kids, ui.node("media", { key = "new", path = root .. "/" .. f.path, rev = new_rev, link = key }))
 	end
 	if #kids == 0 then
@@ -914,6 +1109,7 @@ local function build_view(s: State): (any, string?, string?)
 
 	local review = s.data.review
 	local commits: { any } = s.data.commits or {}
+	local working_files: { model.FileEntry } = s.data.working_files or {}
 	local files = active_files(s)
 	local counts = view_counts(s, files)
 	local ro = read_only(s)
@@ -955,8 +1151,12 @@ local function build_view(s: State): (any, string?, string?)
 	local by_line: { [string]: { model.Thread } } = {}
 	local file_thread_counts: { [string]: number } = {}
 	local commit_thread_counts: { [string]: number } = {}
+	local unread_total = 0
 
 	for _, t in all_ordered do
+		if model.visible(t, s.filter) and t.unread > 0 then
+			unread_total += t.unread
+		end
 		if t.anchor.sha then
 			commit_thread_counts[t.anchor.sha] = (commit_thread_counts[t.anchor.sha] or 0) + 1
 		end
@@ -993,38 +1193,53 @@ local function build_view(s: State): (any, string?, string?)
 	end
 
 	local agent_idx, agent_total = model.position(all_ordered, s.sel, function(t)
-		return t.author == "agent" and model.visible(t, s.filter)
+		return model.needs_attention(t) and model.visible(t, s.filter)
 	end)
 
+	local menu_items: { any } = {
+		{ id = "mode_unified", label = "Unified diff", radio = "diff_mode", checked = not s.split_mode },
+		{ id = "mode_split", label = "Side-by-side diff", radio = "diff_mode", checked = s.split_mode },
+		"-",
+		{ id = "toggle_wrap", label = "Word wrap", checked = s.wrap },
+		{ id = "toggle_fold_viewed", label = "Auto-fold viewed files", checked = s.fold_viewed },
+		{ id = "toggle_since", label = "Since last look", checked = s.since },
+		"-",
+		{ id = "collapse_all", label = "Collapse all threads", keys = { "X" } },
+		{ id = "expand_all", label = "Expand all threads" },
+		{ id = "mark_all_viewed", label = "Mark all files viewed", keys = { "V" } },
+		"-",
+		{ id = "refresh", label = "Refresh" },
+		{ id = "help", label = "Keyboard shortcuts", keys = { "?" } },
+		"-",
+	}
+	if ro then
+		table.insert(menu_items, { id = "reopen", label = "Reopen review", icon = "repeat" })
+	else
+		table.insert(menu_items, { id = "review_comment", label = "Add review comment", icon = "message" })
+		table.insert(menu_items, { id = "approve", label = "Approve review", icon = "check" })
+		table.insert(menu_items, { id = "close_review", label = "Close review", icon = "x", danger = true })
+	end
+
+	local header_branch = if s.scope == "working"
+		then (if review.head and review.head ~= "" then tostring(review.head) .. " (working tree)" else "working tree")
+		else review.head
+	local header_base = if s.scope == "working" then "HEAD" else review.base
 	local header_node = ui_kit.header({
 		title = review.title or (tostring(review.head or "") .. " vs " .. tostring(review.base or "")),
 		counts = counts,
 		read_only = ro,
 		state = review.state,
 		round = review.round,
-		branch = review.head,
-		base = review.base,
+		branch = header_branch,
+		base = header_base,
 		additions = total_add,
 		deletions = total_del,
 		agent_index = agent_idx,
 		agent_total = agent_total,
+		unread_total = unread_total,
 		menu_label = "Diff Options",
 		sending = s.ask ~= nil and s.ask.status == "sending",
-		menu_items = ({
-			{ id = "mode_unified", label = "Unified diff", radio = "diff_mode", checked = not s.split_mode },
-			{ id = "mode_split", label = "Side-by-side diff", radio = "diff_mode", checked = s.split_mode },
-			"-",
-			{ id = "toggle_wrap", label = "Word wrap", checked = s.wrap },
-			{ id = "toggle_fold_viewed", label = "Auto-fold viewed files", checked = s.fold_viewed },
-			{ id = "toggle_since", label = "Since last look", checked = s.since },
-			"-",
-			{ id = "collapse_all", label = "Collapse all threads", keys = { "X" } },
-			{ id = "expand_all", label = "Expand all threads" },
-			{ id = "mark_all_viewed", label = "Mark all files viewed", keys = { "V" } },
-			"-",
-			{ id = "refresh", label = "Refresh" },
-			{ id = "help", label = "Keyboard shortcuts", keys = { "?" } },
-		} :: { any }),
+		menu_items = menu_items,
 	})
 
 	local show_sidebar = sidebar_visible(s)
@@ -1043,11 +1258,12 @@ local function build_view(s: State): (any, string?, string?)
 			active = s.scope,
 			items = {
 				{ id = "combined", label = "All changes" },
+				{ id = "working", label = "Working tree", badge = if #working_files > 0 then tostring(#working_files) else nil },
 				{ id = "commits", label = "Commits", badge = tostring(#commits) },
 			},
 		}),
 	}
-	if s.since then
+	if s.since and s.scope ~= "working" then
 		table.insert(bar_left, ui.button("Since last look ×", {
 			size = "sm",
 			variant = "quiet",
@@ -1163,7 +1379,17 @@ local function build_view(s: State): (any, string?, string?)
 	end
 
 	-- Diff body
-	if s.scope == "commits" and #commits == 0 then
+	if s.scope == "working" and #files == 0 then
+		table.insert(diff_kids, ui_kit.empty_state({
+			key = "empty-diff",
+			icon = "check",
+			title = "Working tree is clean",
+			text = "No staged, unstaged, or untracked changes.",
+			action_label = if #commits > 0 then "View all changes" else "Refresh",
+			action_id = if #commits > 0 then "scope_combined" else "refresh",
+			variant = "center",
+		}))
+	elseif s.scope == "commits" and #commits == 0 then
 		table.insert(diff_kids, ui_kit.empty_state({
 			key = "empty-diff",
 			icon = "diff",
@@ -1261,7 +1487,7 @@ local function build_view(s: State): (any, string?, string?)
 							table.insert(file_kids, ui_kit.keyed(ui.text(hspans), r.key, { role = "trv-hunk" }))
 						elseif r.kind == "line" then
 							track_reveal(r.key, file_id .. "." .. r.key)
-							table.insert(file_kids, line_node(s, r, idx, lo, hi))
+							table.insert(file_kids, line_node(s, r, idx, lo, hi, ro))
 							if s.anchor ~= nil and s.anchor ~= s.cursor and idx == hi and not ro then
 								local r_path, r_side, r_from, r_to = selected_lines(s)
 								if r_path == f.path and r_from and r_to then
@@ -1361,7 +1587,7 @@ local function build_view(s: State): (any, string?, string?)
 	local body_node: Node
 	if show_sidebar then
 		local side_kids: { Node } = {
-			ui_kit.viewed_meter(counts.files_viewed, counts.files_total),
+			ui_kit.viewed_meter(counts.files_viewed, counts.files_total, "next_unviewed"),
 		}
 		if s.scope == "commits" and #commits > 0 then
 			local seen_i = 0
@@ -1423,6 +1649,7 @@ local function build_view(s: State): (any, string?, string?)
 
 	local scope_label = if s.scope == "combined"
 		then "All changes"
+		elseif s.scope == "working" then "Working tree"
 		else string.format("Commit %d/%d", s.commit, #commits)
 
 	local confirm_node: Node? = nil
@@ -1439,6 +1666,14 @@ local function build_view(s: State): (any, string?, string?)
 		else
 			s.confirm = nil
 		end
+	elseif s.confirm == "close" and not ro then
+		confirm_node = ui_kit.confirm_strip({
+			title = "Close this review without approving?",
+			confirm_label = "Close review",
+			confirm_action = "confirm_close",
+			cancel_action = "cancel_confirm",
+			tone = "error",
+		})
 	end
 
 	local out = {
@@ -1472,7 +1707,7 @@ local function event(s: State, ev: any, cx: BlockCx)
 		local id = tostring(ev.id or "")
 		local item = tostring(ev.item or "")
 		if string.match(id, "%.scope$") then
-			if item == "combined" or item == "commits" then
+			if item == "combined" or item == "working" or item == "commits" then
 				set_scope(s, item :: Scope)
 			end
 		elseif string.match(id, "%.filter$") then
@@ -1516,6 +1751,7 @@ local function event(s: State, ev: any, cx: BlockCx)
 		or name == "filter_all"
 		or name == "agent_next"
 		or name == "agent_prev"
+		or name == "next_unviewed"
 		or name == "commit_prev"
 		or name == "commit_next"
 		or name == "line"
@@ -1531,6 +1767,7 @@ local function event(s: State, ev: any, cx: BlockCx)
 		or name == "collapse_all"
 		or name == "expand_all"
 		or name == "refresh"
+		or name == "scope_combined"
 		or name == "clear_range"
 		or name == "cancel_confirm"
 		or (name == "reopen" and value == nil)
@@ -1586,17 +1823,23 @@ local function event(s: State, ev: any, cx: BlockCx)
 	elseif name == "refresh" then
 		s.first = true
 		load(s)
+	elseif name == "scope_combined" then
+		set_scope(s, "combined")
 	elseif name == "fold_file" and value then
 		local cur = is_file_folded(s, value, viewed_map(s)[value] == true)
 		s.file_folded[value] = not cur
 	elseif name == "file_comment" and value then
 		s.file_folded[value] = false
 		s.compose = { kind = "new", path = value, text = "", severity = "question" }
+	elseif name == "review_comment" then
+		s.compose = { kind = "new", path = nil, from = nil, to = nil, text = "", severity = "question" }
 	elseif name == "open_file" and value and s.data then
 		act.open_place(s.cx, s.data.review.root .. "/" .. value, 1)
 	elseif name == "toggle_viewed" and value then
 		viewed(s, false, value)
-	elseif name == "comment_range" then
+	elseif name == "next_unviewed" then
+		goto_next_unviewed(s)
+	elseif name == "comment_range" or name == "comment_cursor" then
 		apply_selection(s, nil)
 	elseif name == "clear_range" then
 		s.anchor = nil
@@ -1617,6 +1860,11 @@ local function event(s: State, ev: any, cx: BlockCx)
 	elseif name == "confirm_approve" and s.rv then
 		s.confirm = nil
 		write(s, { "review", "close", s.rv :: string, "--state", "approved" })
+	elseif name == "close_review" and s.rv then
+		s.confirm = "close"
+	elseif name == "confirm_close" and s.rv then
+		s.confirm = nil
+		write(s, { "review", "close", s.rv :: string, "--state", "closed" })
 	elseif name == "cancel_confirm" then
 		s.confirm = nil
 	elseif name == "reopen" and value == nil and ro and s.rv then
@@ -1629,7 +1877,7 @@ end
 apply_selection = function(s: State, ranges: { any }?)
 	local first, last
 	for _, r in (ranges or {}) :: { any } do
-		local line_key = string.match(r.node or "", "(f%d+h%d+l%d+)$")
+		local line_key = string.match(r.node or "", "(f%d+h%d+l%d+)")
 		if line_key then
 			for i, row in s.rows do
 				if row.key == line_key then
@@ -1665,6 +1913,14 @@ function M.files(s: State): { any }
 				detail = "all changes" .. (if f.viewed then " · viewed" else ""),
 			})
 		end
+	elseif s.scope == "working" and s.data.working_files then
+		for _, f in s.data.working_files do
+			table.insert(out, {
+				path = "w\0" .. f.path,
+				label = f.path,
+				detail = "working tree" .. (if f.viewed then " · viewed" else ""),
+			})
+		end
 	else
 		for ci, c in (s.data.commits or {}) :: { any } do
 			for _, f in (c.files or {}) :: { any } do
@@ -1680,21 +1936,32 @@ function M.files(s: State): { any }
 end
 
 function M.goto_file(s: State, file: string)
-	local ci, path = string.match(file, "^(%d+)%z(.*)$")
-	if not ci or not path then
+	local tag, path = string.match(file, "^([^%z]+)%z(.*)$")
+	if not tag or not path then
 		return
 	end
-	local n = tonumber(ci) :: number
-	if n == 0 then
-		if s.scope ~= "combined" then
+	if tag == "w" then
+		if s.scope ~= "working" then
 			s.pending_goto = path
-			set_scope(s, "combined")
+			set_scope(s, "working")
 			return
 		end
-	elseif s.scope ~= "commits" or n ~= s.commit then
-		s.pending_goto = path
-		set_scope(s, "commits", n)
-		return
+	else
+		local n = tonumber(tag)
+		if not n then
+			return
+		end
+		if n == 0 then
+			if s.scope ~= "combined" then
+				s.pending_goto = path
+				set_scope(s, "combined")
+				return
+			end
+		elseif s.scope ~= "commits" or n ~= s.commit then
+			s.pending_goto = path
+			set_scope(s, "commits", n)
+			return
+		end
 	end
 	jump_to_file(s, path)
 	s.cx:render()
@@ -1709,7 +1976,7 @@ function M.define()
 		font = "sans",
 		init = function(cx, args, saved)
 			local sv = if type(saved) == "table" then saved else nil
-			local scope: Scope = if sv and (sv.scope == "combined" or sv.scope == "commits") then sv.scope else "combined"
+			local scope: Scope = if sv and (sv.scope == "combined" or sv.scope == "working" or sv.scope == "commits") then sv.scope else "combined"
 			local split_sizes = { 0.24, 0.76 }
 			if sv and type(sv.split_sizes) == "table" and #sv.split_sizes == 2 then
 				local a, b = tonumber(sv.split_sizes[1]), tonumber(sv.split_sizes[2])
@@ -1756,6 +2023,8 @@ function M.define()
 				waiting_agent = false,
 				scroll = nil,
 				pending_goto = nil,
+				pending_thread = nil,
+				advance_after_viewed = nil,
 			}
 			shared.register(cx.pane, s, {
 				changed = function(st: State, line: any)

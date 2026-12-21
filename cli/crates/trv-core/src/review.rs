@@ -427,10 +427,12 @@ pub fn show(
     refresh_first: bool,
     sha: Option<&str>,
     combined: bool,
+    working_tree: bool,
     since_last_look: bool,
 ) -> Result<ReviewShow> {
-    if combined && sha.is_some() {
-        return Err(TrvError::invalid("pass --sha or --combined, not both"));
+    let scopes = usize::from(sha.is_some()) + usize::from(combined) + usize::from(working_tree);
+    if scopes > 1 {
+        return Err(TrvError::invalid("pass at most one of --sha, --combined, or --working-tree"));
     }
     let row = if refresh_first && row.state == ReviewState::Active && !row.orphaned() {
         refresh(ctx, &row)?;
@@ -449,12 +451,14 @@ pub fn show(
     let mut commits = None;
     let mut combined_files = None;
     let mut combined_diff = None;
+    let mut working_files = None;
+    let mut working_diff = None;
     let mut last_look = None;
     let files;
     match row.kind {
         ReviewKind::Doc => {
-            if sha.is_some() || combined || since_last_look {
-                return Err(TrvError::invalid("--sha, --combined and --since-last-look are only for code reviews"));
+            if sha.is_some() || combined || working_tree || since_last_look {
+                return Err(TrvError::invalid("--sha, --combined, --working-tree and --since-last-look are only for code reviews"));
             }
             let status = viewed::doc_status(ctx, &row)?;
             let mut docs = Vec::new();
@@ -481,8 +485,8 @@ pub fn show(
             }
             let shas: Vec<String> = rows.iter().map(|c| c.sha.clone()).collect();
             let want = sha.map(|s| crate::git::Git::match_sha(&shas, s).map(str::to_string)).transpose()?;
-            let (cs, c_files, c_diff) = if row.orphaned() {
-                (Vec::new(), Some(Vec::new()), None)
+            let (cs, c_files, c_diff, w_files, w_diff) = if row.orphaned() {
+                (Vec::new(), Some(Vec::new()), None, Some(Vec::new()), None)
             } else {
                 let cs = commits_payload(ctx, &row, &rows, want.as_deref())?;
                 let marks = viewed::marks(conn, row.id)?;
@@ -498,17 +502,22 @@ pub fn show(
                 };
                 let c_files = commit_files(&cdiff, &marks, "");
                 let c_diff = combined.then_some(cdiff);
-                (cs, Some(c_files), c_diff)
+                let wdiff = ctx.git.working_tree_diff(Path::new(&row.root))?;
+                let w_files = commit_files(&wdiff, &marks, viewed::WORKING_TREE_SHA);
+                let w_diff = working_tree.then_some(wdiff);
+                (cs, Some(c_files), c_diff, Some(w_files), w_diff)
             };
             files = count_commit_files(&cs);
             commits = Some(cs);
             combined_files = c_files;
             combined_diff = c_diff;
+            working_files = w_files;
+            working_diff = w_diff;
         }
     }
     let review = row.to_payload(conn, ctx.data(), files)?;
     let cursor = max_event(conn, row.id)?;
-    Ok(ReviewShow { review, documents, commits, combined_files, combined_diff, last_look, threads, cursor })
+    Ok(ReviewShow { review, documents, commits, combined_files, combined_diff, working_files, working_diff, last_look, threads, cursor })
 }
 
 /// The commit the reviewer saw last, matched by patch id so a rebase keeps it.
@@ -669,79 +678,96 @@ fn refresh_git(ctx: &mut Ctx, row: &ReviewRow) -> Result<()> {
     };
     let new = ctx.git.commits(&root, &base, &head)?;
     let old = commit_rows(ctx.store.conn(), row.id)?;
-    if new.iter().map(|c| &c.sha).eq(old.iter().map(|c| &c.sha)) {
-        return Ok(());
-    }
-    let old_by_sha: HashMap<&str, &CommitRow> = old.iter().map(|c| (c.sha.as_str(), c)).collect();
-    let unknown: Vec<String> = new.iter().filter(|c| !old_by_sha.contains_key(c.sha.as_str())).map(|c| c.sha.clone()).collect();
-    let fresh_pids = ctx.git.patch_ids(&root, &unknown)?;
-    let new_rows: Vec<CommitRow> = new
-        .iter()
-        .enumerate()
-        .map(|(i, c)| CommitRow {
-            sha: c.sha.clone(),
-            patch_id: old_by_sha.get(c.sha.as_str()).map(|o| o.patch_id.clone()).unwrap_or_else(|| {
-                unknown.iter().position(|u| *u == c.sha).map(|j| fresh_pids[j].clone()).unwrap_or_default()
-            }),
-            position: i as i64,
-            subject: c.subject.clone(),
-        })
-        .collect();
-    let new_shas: HashSet<&str> = new_rows.iter().map(|c| c.sha.as_str()).collect();
-    let added: Vec<&CommitRow> = new_rows.iter().filter(|c| !old_by_sha.contains_key(c.sha.as_str())).collect();
-    let gone: Vec<&CommitRow> = old.iter().filter(|c| !new_shas.contains(c.sha.as_str())).collect();
-
+    let commits_changed = !new.iter().map(|c| &c.sha).eq(old.iter().map(|c| &c.sha));
     let threads = load_threads(ctx.store.conn(), row.id, None)?;
-    let mut diffs: HashMap<String, Vec<FileDiff>> = HashMap::new();
+
+    let mut new_rows: Vec<CommitRow> = Vec::new();
     let mut moves: Vec<(i64, Move)> = Vec::new();
     // (old sha, Some(new sha)) moves marks; (old sha, None) deletes them.
     let mut mark_moves: Vec<(String, Option<String>)> = Vec::new();
-    for g in &gone {
-        let by_patch = added.iter().find(|a| !g.patch_id.is_empty() && a.patch_id == g.patch_id);
-        let candidate = by_patch
-            .or_else(|| added.iter().find(|a| a.subject == g.subject))
-            .or_else(|| added.iter().find(|a| a.position == g.position));
-        mark_moves.push((g.sha.clone(), by_patch.map(|c| c.sha.clone())));
-        for t in threads.iter().filter(|t| t.sha.as_deref() == Some(g.sha.as_str())) {
-            let Some(c) = candidate else {
-                if !t.outdated {
-                    moves.push((t.n, Move::Outdated));
-                }
-                continue;
-            };
-            if !diffs.contains_key(&c.sha) {
-                diffs.insert(c.sha.clone(), ctx.git.commit_diff(&root, &c.sha)?);
-            }
-            let file = t.path.as_deref().and_then(|p| diffs[&c.sha].iter().find(|f| f.path == p));
-            let m = match (t.anchor, file) {
-                (AnchorKind::Lines, Some(f)) => {
-                    let side = t.side.unwrap_or(Side::New);
-                    let near = t.line_start.unwrap_or(1) as u32;
-                    match t.quote.as_deref().and_then(|q| diff::find_lines(f, side, q, near)) {
-                        Some(lines) => Move::To { sha: c.sha.clone(), lines: Some(lines) },
-                        None => Move::Outdated,
+
+    if commits_changed {
+        let old_by_sha: HashMap<&str, &CommitRow> = old.iter().map(|c| (c.sha.as_str(), c)).collect();
+        let unknown: Vec<String> = new.iter().filter(|c| !old_by_sha.contains_key(c.sha.as_str())).map(|c| c.sha.clone()).collect();
+        let fresh_pids = ctx.git.patch_ids(&root, &unknown)?;
+        new_rows = new
+            .iter()
+            .enumerate()
+            .map(|(i, c)| CommitRow {
+                sha: c.sha.clone(),
+                patch_id: old_by_sha.get(c.sha.as_str()).map(|o| o.patch_id.clone()).unwrap_or_else(|| {
+                    unknown.iter().position(|u| *u == c.sha).map(|j| fresh_pids[j].clone()).unwrap_or_default()
+                }),
+                position: i as i64,
+                subject: c.subject.clone(),
+            })
+            .collect();
+        let new_shas: HashSet<&str> = new_rows.iter().map(|c| c.sha.as_str()).collect();
+        let added: Vec<&CommitRow> = new_rows.iter().filter(|c| !old_by_sha.contains_key(c.sha.as_str())).collect();
+        let gone: Vec<&CommitRow> = old.iter().filter(|c| !new_shas.contains(c.sha.as_str())).collect();
+
+        let mut diffs: HashMap<String, Vec<FileDiff>> = HashMap::new();
+        for g in &gone {
+            let by_patch = added.iter().find(|a| !g.patch_id.is_empty() && a.patch_id == g.patch_id);
+            let candidate = by_patch
+                .or_else(|| added.iter().find(|a| a.subject == g.subject))
+                .or_else(|| added.iter().find(|a| a.position == g.position));
+            mark_moves.push((g.sha.clone(), by_patch.map(|c| c.sha.clone())));
+            for t in threads.iter().filter(|t| t.sha.as_deref() == Some(g.sha.as_str())) {
+                let Some(c) = candidate else {
+                    if !t.outdated {
+                        moves.push((t.n, Move::Outdated));
                     }
+                    continue;
+                };
+                if !diffs.contains_key(&c.sha) {
+                    diffs.insert(c.sha.clone(), ctx.git.commit_diff(&root, &c.sha)?);
                 }
-                (AnchorKind::File, Some(_)) => Move::To { sha: c.sha.clone(), lines: None },
-                _ => Move::Outdated,
-            };
-            if matches!(m, Move::Outdated) && t.outdated {
-                continue;
+                let file = t.path.as_deref().and_then(|p| diffs[&c.sha].iter().find(|f| f.path == p));
+                let m = match (t.anchor, file) {
+                    (AnchorKind::Lines, Some(f)) => {
+                        let side = t.side.unwrap_or(Side::New);
+                        let near = t.line_start.unwrap_or(1) as u32;
+                        match t.quote.as_deref().and_then(|q| diff::find_lines(f, side, q, near)) {
+                            Some(lines) => Move::To { sha: c.sha.clone(), lines: Some(lines) },
+                            None => Move::Outdated,
+                        }
+                    }
+                    (AnchorKind::File, Some(_)) => Move::To { sha: c.sha.clone(), lines: None },
+                    _ => Move::Outdated,
+                };
+                if matches!(m, Move::Outdated) && t.outdated {
+                    continue;
+                }
+                moves.push((t.n, m));
             }
-            moves.push((t.n, m));
         }
     }
+
     let combined_threads: Vec<&ThreadRow> = threads.iter().filter(|t| t.anchor == AnchorKind::Lines && t.sha.is_none()).collect();
     let mut combined_moves: Vec<CombinedMove> = Vec::new();
     if !combined_threads.is_empty() {
         let cdiff = ctx.git.combined_diff(&root, &base, &head)?;
+        let mut wdiff: Option<Vec<FileDiff>> = None;
         for t in combined_threads {
-            let file = t.path.as_deref().and_then(|p| cdiff.iter().find(|f| f.path == p));
-            let found = file.and_then(|f| {
-                let side = t.side.unwrap_or(Side::New);
-                let near = t.line_start.unwrap_or(1) as u32;
-                t.quote.as_deref().and_then(|q| diff::find_lines(f, side, q, near))
-            });
+            let side = t.side.unwrap_or(Side::New);
+            let near = t.line_start.unwrap_or(1) as u32;
+            let find_in = |diffs: &[FileDiff]| {
+                t.path
+                    .as_deref()
+                    .and_then(|p| diffs.iter().find(|f| f.path == p))
+                    .and_then(|f| t.quote.as_deref().and_then(|q| diff::find_lines(f, side, q, near)))
+            };
+            let found = match find_in(&cdiff) {
+                Some(hit) => Some(hit),
+                None => {
+                    let wd = match &wdiff {
+                        Some(d) => d,
+                        None => wdiff.insert(ctx.git.working_tree_diff(&root)?),
+                    };
+                    find_in(wd)
+                }
+            };
             match found {
                 Some((s, e)) => {
                     if t.outdated || t.line_start != Some(s as i64) || t.line_end != Some(e as i64) {
@@ -756,18 +782,25 @@ fn refresh_git(ctx: &mut Ctx, row: &ReviewRow) -> Result<()> {
             }
         }
     }
+
+    if !commits_changed && combined_moves.is_empty() {
+        return Ok(());
+    }
+
     let now = ctx.now();
     let id = row.id;
     ctx.store.write(|tx| {
-        tx.execute("DELETE FROM \"commit\" WHERE review_id = ?1", [id]).map_err(sql_err)?;
-        for c in &new_rows {
-            tx.execute(
-                "INSERT INTO \"commit\" (review_id, sha, patch_id, position, subject) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![id, c.sha, c.patch_id, c.position, c.subject],
-            )
-            .map_err(sql_err)?;
+        if commits_changed {
+            tx.execute("DELETE FROM \"commit\" WHERE review_id = ?1", [id]).map_err(sql_err)?;
+            for c in &new_rows {
+                tx.execute(
+                    "INSERT INTO \"commit\" (review_id, sha, patch_id, position, subject) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![id, c.sha, c.patch_id, c.position, c.subject],
+                )
+                .map_err(sql_err)?;
+            }
+            insert_event(tx, id, EventKind::ReviewUpdated, None, now)?;
         }
-        insert_event(tx, id, EventKind::ReviewUpdated, None, now)?;
         for (n, m) in &moves {
             match m {
                 Move::To { sha, lines } => tx.execute(
@@ -794,6 +827,9 @@ fn refresh_git(ctx: &mut Ctx, row: &ReviewRow) -> Result<()> {
         }
         let mut marks_changed = 0;
         for (from, to) in &mark_moves {
+            if from.is_empty() || from == viewed::WORKING_TREE_SHA {
+                continue;
+            }
             marks_changed += match to {
                 Some(to) => tx.execute("UPDATE viewed SET sha = ?3 WHERE review_id = ?1 AND sha = ?2", params![id, from, to]),
                 None => tx.execute("DELETE FROM viewed WHERE review_id = ?1 AND sha = ?2", params![id, from]),

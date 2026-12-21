@@ -266,8 +266,10 @@ fn payloads_match_schema_and_hints_are_real() {
     check("review list", r(&["review", "list", "--all"]));
     check("review show", r(&["review", "show", "rv_1", "--refresh"]));
     let sha = env.git(&repo, &["rev-parse", "HEAD"]);
+    std::fs::write(repo.join("src/wt.rs"), "fn wt() {}\n").unwrap();
     check("review show", r(&["review", "show", "rv_2", "--sha", &sha[..8]]));
     check("review show", r(&["review", "show", "rv_2", "--combined"]));
+    check("review show", r(&["review", "show", "rv_2", "--working-tree"]));
     check("review show", r(&["review", "show", "rv_99"]));
     check("review refresh", r(&["review", "refresh", "rv_1"]));
     check("review pin", r(&["review", "pin", "rv_1", "--command", "agent-x"]));
@@ -275,6 +277,8 @@ fn payloads_match_schema_and_hints_are_real() {
     check("thread add", r(&["--as", "reviewer", "thread", "add", "rv_1", "--file", "a.md", "--body", "file note"]));
     check("thread add", r(&["thread", "add", "rv_2", "--sha", &sha[..8], "--file", "src/x.rs", "--side", "new", "--lines", "1-1", "--body", "l"]));
     check("thread add", r(&["thread", "add", "rv_2", "--file", "src/x.rs", "--side", "new", "--lines", "1-1", "--body", "combined"]));
+    check("thread add", r(&["thread", "add", "rv_2", "--working-tree", "--file", "src/wt.rs", "--side", "new", "--lines", "1-1", "--body", "wt"]));
+    check("thread add", r(&["thread", "add", "rv_2", "--working-tree", "--file", "src/wt.rs", "--side", "new", "--lines", "5-6", "--body", "bad"]));
     check("thread add", r(&["thread", "add", "rv_2", "--file", "src/x.rs", "--side", "new", "--lines", "5-6", "--body", "bad"]));
     check("thread add", r(&["thread", "add", "rv_2", "--sha", &sha[..8], "--file", "src/x.rs", "--side", "new", "--lines", "5-6", "--body", "l"]));
     check("thread list", r(&["thread", "list", "rv_1"]));
@@ -296,6 +300,9 @@ fn payloads_match_schema_and_hints_are_real() {
     check("viewed list", r(&["viewed", "list", "rv_1"]));
     check("viewed unset", r(&["--as", "reviewer", "viewed", "unset", "rv_1", "--all"]));
     check("viewed set", r(&["--as", "reviewer", "viewed", "set", "rv_2", "--all", "--sha", &sha[..8]]));
+    check("viewed set", r(&["--as", "reviewer", "viewed", "set", "rv_2", "--all", "--working-tree"]));
+    check("viewed list", r(&["viewed", "list", "rv_2"]));
+    check("viewed unset", r(&["--as", "reviewer", "viewed", "unset", "rv_2", "--all", "--working-tree"]));
     check("review close", r(&["--as", "reviewer", "review", "close", "rv_1", "--state", "approved"]));
     check("thread add", r(&["thread", "add", "rv_1", "--body", "late"]));
     check("review reopen", r(&["--as", "reviewer", "review", "reopen", "rv_1"]));

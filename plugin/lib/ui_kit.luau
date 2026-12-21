@@ -25,6 +25,7 @@ type HeaderOpts = {
 	deletions: number?,
 	agent_index: number?,
 	agent_total: number?,
+	unread_total: number?,
 	show_agent_nav: boolean?,
 	menu_items: { any }?,
 	menu_label: string?,
@@ -132,6 +133,13 @@ function M.header(opts: HeaderOpts): Node
 		table.insert(right, M.keyed(ui.text({ ui.span(string.format("agent %d/%d", opts.agent_index or 0, total), "muted") }),
 			"agent-count", { role = "trv-count" }))
 	end
+	local unread = opts.unread_total or 0
+	if unread > 0 then
+		table.insert(right, M.keyed(ui.badge(tostring(unread) .. " new", "accent"), "unread-count", {
+			title = "Jump to unread agent reply (n)",
+			actions = { click = "agent_next" },
+		}))
+	end
 	table.insert(right, ui.node("menu", {
 		key = "options", icon = "sliders", text = opts.menu_label or "View", trigger = "default", caret = true, items = opts.menu_items or {},
 	}))
@@ -173,10 +181,9 @@ function M.file_tree(folders: { model.TreeFolder }, opts: TreeOpts): Node
 			local open = f.is_dir and opts.open_dirs[f.path] == true
 			local file = f.file
 			if f.is_dir then
-				icon = if open then "folder-open" else "folder"
+				icon = model.folder_icon(f.name, open)
 			elseif file then
-				local ext = file.path:lower():match("%.([^./]+)$")
-				icon = if model.is_media(file.path) then "file-image" elseif ext == "md" or ext == "markdown" then "markdown" else "file-code"
+				icon = model.file_icon(file.path)
 				if file.viewed then
 					table.insert(label, ui.span("✓ ", "success"))
 				end
@@ -351,13 +358,21 @@ function M.thread_card(t: model.Thread, opts: ThreadOpts): Node
 	}, children)
 end
 
-function M.viewed_meter(viewed: number, total: number): Node
+function M.viewed_meter(viewed: number, total: number, next_action: string?): Node
 	local done = total > 0 and viewed >= total
+	local row: { Node } = {
+		M.keyed(ui.text({ ui.span(string.format("%d/%d viewed", viewed, total), if done then "success mono" else "muted mono") }),
+			"viewed-label", { role = "trv-count" }),
+	}
+	if next_action and viewed < total then
+		table.insert(row, small("", next_action, {
+			icon = "arrow-down",
+			keys = { "u" },
+			title = "Next unviewed file (u)",
+		}))
+	end
 	return ui.node("col", { key = "progress", gap = "xs", role = "trv-progress" }, {
-		ui.node("row", { justify = "between", align = "center" }, {
-			ui.text({ ui.span("Files", "muted") }),
-			ui.text({ ui.span(string.format("%d/%d viewed", viewed, total), if done then "success mono" else "muted mono") }),
-		}),
+		ui.node("row", { justify = "between", align = "center", gap = "xs", wrap = false }, row),
 		ui.node("meter", {
 			key = "viewed-meter",
 			value = if total > 0 then viewed / total else 0,
@@ -458,9 +473,8 @@ function M.file_header(opts: FileHeaderOpts): Node
 	end
 	if opts.status then
 		table.insert(left, file_status_badge(opts.status))
-	elseif opts.icon then
-		table.insert(left, ui.node("icon", { name = opts.icon, tone = "muted" }))
 	end
+	table.insert(left, ui.node("icon", { name = opts.icon or model.file_icon(opts.path), tone = "muted" }))
 	local label = if opts.old_path and opts.old_path ~= opts.path then (opts.old_path .. " → " .. opts.path) else opts.path
 	table.insert(left, ui.text({ ui.span(label, "mono strong") }))
 	if opts.additions and opts.additions > 0 then
@@ -529,7 +543,7 @@ function M.status_dock(opts: DockOpts): Node
 		}))
 	end
 	local move = if opts.mode == "git" then "j/k move" else "j/k thread"
-	local legend = move .. (if opts.read_only then " · ? help" else " · c comment · v viewed · s send · ? help")
+	local legend = move .. (if opts.read_only then " · ? help" else " · c comment · v viewed · u next · s send · ? help")
 	table.insert(segs, ui.node("seg", { key = "keys", side = "right", priority = -1, text = legend }))
 	local nodes: { Node } = {}
 	if opts.confirm then

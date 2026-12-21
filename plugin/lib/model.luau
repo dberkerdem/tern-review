@@ -101,6 +101,10 @@ function M.next_filter(f: Filter): Filter
 	return "all"
 end
 
+function M.needs_attention(t: Thread): boolean
+	return t.author == "agent" or t.unread > 0
+end
+
 function M.visible(t: Thread, filter: Filter): boolean
 	if filter == "agent" then
 		return t.author == "agent"
@@ -497,6 +501,253 @@ function M.is_media(path: string): boolean
 	return ext ~= nil and MEDIA[string.lower(ext)] == true
 end
 
+local FILE_NAMES: { [string]: string } = {
+	["cargo.toml"] = "mi-rust",
+	["cargo.lock"] = "mi-lock",
+	["dockerfile"] = "mi-docker",
+	["docker-compose.yml"] = "mi-docker",
+	["docker-compose.yaml"] = "mi-docker",
+	["compose.yml"] = "mi-docker",
+	["compose.yaml"] = "mi-docker",
+	[".gitignore"] = "mi-git",
+	[".gitattributes"] = "mi-git",
+	[".gitmodules"] = "mi-git",
+	["makefile"] = "mi-makefile",
+	["gnumakefile"] = "mi-makefile",
+	["cmakelists.txt"] = "mi-cmake",
+	["justfile"] = "mi-just",
+	["license"] = "mi-license",
+	["license.md"] = "mi-license",
+	["license.txt"] = "mi-license",
+	["readme"] = "mi-readme",
+	["readme.md"] = "mi-readme",
+	["readme.txt"] = "mi-readme",
+	["changelog.md"] = "mi-changelog",
+	["package.json"] = "mi-nodejs",
+	["package-lock.json"] = "mi-npm",
+	["pnpm-lock.yaml"] = "mi-pnpm",
+	["yarn.lock"] = "mi-yarn",
+	["bun.lock"] = "mi-bun",
+	["bun.lockb"] = "mi-bun",
+	["tsconfig.json"] = "mi-tsconfig",
+	["go.mod"] = "mi-go-mod",
+	["go.sum"] = "mi-go-mod",
+	[".editorconfig"] = "mi-editorconfig",
+}
+
+local FILE_EXTS: { [string]: string } = {
+	rs = "mi-rust",
+	ts = "mi-typescript",
+	mts = "mi-typescript",
+	cts = "mi-typescript",
+	tsx = "mi-react-ts",
+	jsx = "mi-react",
+	js = "mi-javascript",
+	mjs = "mi-javascript",
+	cjs = "mi-javascript",
+	py = "mi-python",
+	pyi = "mi-python",
+	go = "mi-go",
+	lua = "mi-lua",
+	luau = "mi-luau",
+	md = "mi-markdown",
+	markdown = "mi-markdown",
+	mdx = "mi-mdx",
+	json = "mi-json",
+	jsonc = "mi-json",
+	jsonl = "mi-json",
+	toml = "mi-toml",
+	yaml = "mi-yaml",
+	yml = "mi-yaml",
+	css = "mi-css",
+	scss = "mi-sass",
+	sass = "mi-sass",
+	less = "mi-less",
+	html = "mi-html",
+	htm = "mi-html",
+	sh = "mi-console",
+	bash = "mi-console",
+	zsh = "mi-console",
+	fish = "mi-console",
+	sql = "mi-database",
+	c = "mi-c",
+	h = "mi-h",
+	cpp = "mi-cpp",
+	cc = "mi-cpp",
+	cxx = "mi-cpp",
+	hpp = "mi-hpp",
+	hh = "mi-hpp",
+	hxx = "mi-hpp",
+	java = "mi-java",
+	kt = "mi-kotlin",
+	kts = "mi-kotlin",
+	scala = "mi-scala",
+	cs = "mi-csharp",
+	rb = "mi-ruby",
+	swift = "mi-swift",
+	zig = "mi-zig",
+	php = "mi-php",
+	pl = "mi-perl",
+	pm = "mi-perl",
+	vue = "mi-vue",
+	svelte = "mi-svelte",
+	astro = "mi-astro",
+	xml = "mi-xml",
+	graphql = "mi-graphql",
+	gql = "mi-graphql",
+	proto = "mi-proto",
+	tf = "mi-terraform",
+	tfvars = "mi-terraform",
+	nix = "mi-nix",
+	lock = "mi-lock",
+	diff = "mi-diff",
+	patch = "mi-diff",
+	log = "mi-log",
+	pdf = "mi-pdf",
+	svg = "mi-svg",
+	png = "mi-image",
+	jpg = "mi-image",
+	jpeg = "mi-image",
+	gif = "mi-image",
+	webp = "mi-image",
+	avif = "mi-image",
+	bmp = "mi-image",
+	ico = "mi-image",
+	tif = "mi-image",
+	tiff = "mi-image",
+	heic = "mi-image",
+	mp3 = "mi-audio",
+	wav = "mi-audio",
+	ogg = "mi-audio",
+	m4a = "mi-audio",
+	flac = "mi-audio",
+	mp4 = "mi-video",
+	mov = "mi-video",
+	webm = "mi-video",
+	mkv = "mi-video",
+	avi = "mi-video",
+}
+
+local FOLDER_ICONS: { [string]: string } = {
+	src = "src",
+	api = "api",
+	core = "core",
+	lib = "lib",
+	libs = "lib",
+	test = "test",
+	tests = "test",
+	__tests__ = "test",
+	spec = "test",
+	specs = "test",
+	docs = "docs",
+	doc = "docs",
+	config = "config",
+	configs = "config",
+	[".config"] = "config",
+	scripts = "scripts",
+	script = "scripts",
+	components = "components",
+	component = "components",
+	ui = "ui",
+	utils = "utils",
+	util = "utils",
+	client = "client",
+	clients = "client",
+	server = "server",
+	servers = "server",
+	assets = "resource",
+	resources = "resource",
+	resource = "resource",
+	public = "public",
+	static = "public",
+	cmd = "command",
+	command = "command",
+	commands = "command",
+	pkg = "packages",
+	pkgs = "packages",
+	crates = "packages",
+	packages = "packages",
+	package = "packages",
+	migrations = "migrations",
+	migration = "migrations",
+	db = "database",
+	database = "database",
+	databases = "database",
+	app = "app",
+	apps = "app",
+	views = "views",
+	view = "views",
+	plugin = "plugin",
+	plugins = "plugin",
+	tools = "tools",
+	tool = "tools",
+	examples = "examples",
+	example = "examples",
+	docker = "docker",
+	terraform = "terraform",
+	[".github"] = "github",
+	[".git"] = "git",
+	images = "images",
+	img = "images",
+	styles = "css",
+	css = "css",
+	hooks = "hook",
+	hook = "hook",
+	routes = "routes",
+	router = "routes",
+	middleware = "middleware",
+	middlewares = "middleware",
+	controller = "controller",
+	controllers = "controller",
+	shared = "shared",
+	common = "shared",
+	store = "store",
+	stores = "store",
+	dist = "dist",
+	build = "dist",
+	out = "dist",
+	target = "target",
+	ci = "ci",
+	templates = "template",
+	template = "template",
+}
+
+function M.file_icon(path: string): string
+	local base = string.lower(string.match(path, "([^/]+)$") or path)
+	local exact = FILE_NAMES[base]
+	if exact then
+		return exact
+	end
+	if string.sub(base, 1, 11) == "dockerfile." then
+		return "mi-docker"
+	end
+	if string.sub(base, -5) == ".d.ts" then
+		return "mi-typescript-def"
+	end
+	local ext = string.match(base, "%.([^./]+)$")
+	if ext then
+		local by_ext = FILE_EXTS[ext]
+		if by_ext then
+			return by_ext
+		end
+	end
+	return "file-code"
+end
+
+function M.folder_icon(name: string, open: boolean): string
+	local lower = string.lower(name)
+	local slug: string? = FOLDER_ICONS[lower]
+	if not slug and string.find(lower, "/", 1, true) then
+		local tail = string.match(lower, "([^/]+)$")
+		local head = string.match(lower, "^([^/]+)")
+		slug = (if tail then FOLDER_ICONS[tail] else nil) or (if head then FOLDER_ICONS[head] else nil)
+	end
+	if slug then
+		return "mi-folder-" .. slug .. (if open then "-open" else "")
+	end
+	return if open then "folder-open" else "folder"
+end
+
 -- Maps a range inside a block's Markdown (`[from, to)` bytes of the block's
 -- text) to a range of the document. `nil` when it falls in text appended to
 -- the block (reference or footnote definitions).
@@ -562,8 +813,9 @@ export type KeyRow = { keys: string, group: string, doc: string, git: string }
 
 M.KEYS = {
 	{ keys = "j / k", group = "Move", doc = "Next / previous thread", git = "Move line cursor down / up" },
-	{ keys = "n / N", group = "Move", doc = "Next / previous agent thread", git = "Next / previous agent thread" },
+	{ keys = "n / N", group = "Move", doc = "Next / previous agent or unread thread", git = "Next / previous agent or unread thread" },
 	{ keys = "J / K", group = "Move", doc = "Next / previous file", git = "Next / previous file" },
+	{ keys = "u", group = "Move", doc = "Next unviewed file", git = "Next unviewed file" },
 	{ keys = "[ / ]", group = "Move", doc = "", git = "Previous / next commit" },
 	{ keys = "⇧↑ / ⇧↓", group = "Move", doc = "", git = "Extend line selection" },
 	{ keys = "c", group = "Threads", doc = "Comment on the selection (or the thread's block)", git = "Comment on selected lines" },

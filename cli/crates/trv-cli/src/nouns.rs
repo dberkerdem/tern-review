@@ -95,11 +95,14 @@ pub enum ReviewVerb {
         #[arg(long)]
         refresh: bool,
         /// Include the parsed diff of this commit (code reviews).
-        #[arg(long, value_name = "SHA", conflicts_with = "combined")]
+        #[arg(long, value_name = "SHA", conflicts_with_all = ["combined", "working_tree"])]
         sha: Option<String>,
         /// Include the parsed combined branch diff (code reviews).
-        #[arg(long)]
+        #[arg(long, conflicts_with = "working_tree")]
         combined: bool,
+        /// Include the parsed working-tree diff (staged, unstaged, untracked; code reviews).
+        #[arg(long)]
+        working_tree: bool,
         /// Only commits after the reviewer's last look (code reviews).
         #[arg(long)]
         since_last_look: bool,
@@ -148,9 +151,9 @@ fn review(run: &Run, verb: ReviewVerb, notes: &mut Vec<String>) -> Result<Value>
             &mut ctx,
             review::ListArgs { all, state, file, limit: paging.limit, cursor: paging.cursor },
         )?),
-        ReviewVerb::Show { rv, refresh, sha, combined, since_last_look } => {
+        ReviewVerb::Show { rv, refresh, sha, combined, working_tree, since_last_look } => {
             let row = review::resolve(&mut ctx, rv.as_deref())?;
-            to_value(review::show(&mut ctx, row, refresh, sha.as_deref(), combined, since_last_look)?)
+            to_value(review::show(&mut ctx, row, refresh, sha.as_deref(), combined, working_tree, since_last_look)?)
         }
         ReviewVerb::Seen { rv } => {
             ctx.require_reviewer("review seen")?;
@@ -206,8 +209,11 @@ pub struct AnchorArgs {
     #[arg(long, value_name = "A-B")]
     pub range: Option<String>,
     /// Commit of a code review (4+ hex digits; omit for combined branch diff).
-    #[arg(long, value_name = "S")]
+    #[arg(long, value_name = "S", conflicts_with = "working_tree")]
     pub sha: Option<String>,
+    /// Anchor on the working-tree diff (staged, unstaged, untracked; code reviews).
+    #[arg(long)]
+    pub working_tree: bool,
     /// Side of the diff for --lines.
     #[arg(long, value_enum)]
     pub side: Option<Side>,
@@ -325,6 +331,7 @@ fn thread_cmd(run: &Run, verb: ThreadVerb, notes: &mut Vec<String>) -> Result<Va
                     occurrence: anchor.occurrence,
                     range: anchor.range,
                     sha: anchor.sha,
+                    working_tree: anchor.working_tree,
                     side: anchor.side,
                     lines: anchor.lines,
                     severity,
@@ -468,12 +475,15 @@ pub struct ViewedTarget {
     rv: Option<String>,
     #[arg(long, value_name = "F", conflicts_with = "all", required_unless_present = "all")]
     file: Option<String>,
-    /// Every file (of the commit or combined diff, for code reviews).
+    /// Every file (of the commit, combined diff, or working tree, for code reviews).
     #[arg(long)]
     all: bool,
     /// Commit (code reviews; omit for combined branch diff).
-    #[arg(long, value_name = "S")]
+    #[arg(long, value_name = "S", conflicts_with = "working_tree")]
     sha: Option<String>,
+    /// Working-tree diff (staged, unstaged, untracked; code reviews).
+    #[arg(long)]
+    working_tree: bool,
 }
 
 #[derive(Subcommand, Debug)]
@@ -500,12 +510,22 @@ fn viewed_cmd(run: &Run, verb: ViewedVerb, notes: &mut Vec<String>) -> Result<Va
         ViewedVerb::Set(t) => {
             ctx.require_reviewer("viewed set")?;
             let row = review::resolve(&mut ctx, t.rv.as_deref())?;
-            to_value(viewed::set(&mut ctx, &row, viewed::ViewedArgs { file: t.file, all: t.all, sha: t.sha }, true)?)
+            to_value(viewed::set(
+                &mut ctx,
+                &row,
+                viewed::ViewedArgs { file: t.file, all: t.all, sha: t.sha, working_tree: t.working_tree },
+                true,
+            )?)
         }
         ViewedVerb::Unset(t) => {
             ctx.require_reviewer("viewed unset")?;
             let row = review::resolve(&mut ctx, t.rv.as_deref())?;
-            to_value(viewed::set(&mut ctx, &row, viewed::ViewedArgs { file: t.file, all: t.all, sha: t.sha }, false)?)
+            to_value(viewed::set(
+                &mut ctx,
+                &row,
+                viewed::ViewedArgs { file: t.file, all: t.all, sha: t.sha, working_tree: t.working_tree },
+                false,
+            )?)
         }
         ViewedVerb::List { rv, sha, paging } => {
             let row = review::resolve(&mut ctx, rv.as_deref())?;

@@ -396,3 +396,182 @@ fn combined_diff_viewed_marks_and_since_last_look() {
     let unset = env.trv(&["--as", "reviewer", "viewed", "unset", &rv, "--all"]).ok();
     assert!(unset["sha"].is_null());
 }
+
+#[test]
+fn working_tree_show_stats_untracked_and_validation() {
+    let env = Env::new();
+    let (repo, rv) = code_repo(&env);
+    let sha = commits(&env, &rv)[1]["sha"].as_str().unwrap().to_string();
+
+    // Clean working tree: working_files is empty, working_diff is omitted.
+    let clean = env.trv(&["review", "show", &rv]).ok();
+    assert_eq!(clean["working_files"].as_array().unwrap().len(), 0);
+    assert!(clean.get("working_diff").is_none());
+
+    // 1. Unstaged modification to tracked file.
+    std::fs::write(repo.join("src/lib.rs"), "fn a() {}\nfn b() { 1 }\nfn c() {}\nfn d() {}\nfn e() {}\n").unwrap();
+    // 2. Staged new file.
+    std::fs::write(repo.join("src/staged.rs"), "pub fn staged() {}\n").unwrap();
+    env.git(&repo, &["add", "src/staged.rs"]);
+    // 3. Untracked text file.
+    std::fs::write(repo.join("src/untracked.rs"), "fn u1() {}\nfn u2() {}\n").unwrap();
+    // 4. Untracked binary file (NUL byte) and media file.
+    std::fs::write(repo.join("assets.bin"), b"\x00\x01\x02binary").unwrap();
+    std::fs::write(repo.join("shot.png"), b"not-a-real-png-but-media-ext").unwrap();
+
+    let s = env.trv(&["review", "show", &rv, "--working-tree"]).ok();
+    let wf = s["working_files"].as_array().unwrap();
+    let paths: Vec<&str> = wf.iter().map(|f| f["path"].as_str().unwrap()).collect();
+    assert_eq!(paths, vec!["assets.bin", "shot.png", "src/lib.rs", "src/staged.rs", "src/untracked.rs"]);
+
+    // Verify stats and hunks.
+    let wd = s["working_diff"].as_array().unwrap();
+    let by_path = |p: &str| wd.iter().find(|f| f["path"] == p).unwrap();
+    let file_stat = |p: &str| wf.iter().find(|f| f["path"] == p).unwrap();
+
+    assert_eq!(file_stat("src/lib.rs")["additions"], 2);
+    assert_eq!(file_stat("src/lib.rs")["deletions"], 1);
+    assert_eq!(file_stat("src/lib.rs")["viewed"], false);
+
+    assert_eq!(file_stat("src/staged.rs")["status"], "added");
+    assert_eq!(file_stat("src/staged.rs")["additions"], 1);
+
+    assert_eq!(file_stat("src/untracked.rs")["status"], "added");
+    assert_eq!(file_stat("src/untracked.rs")["additions"], 2);
+    assert_eq!(file_stat("src/untracked.rs")["deletions"], 0);
+    let uh = &by_path("src/untracked.rs")["hunks"][0];
+    assert_eq!(uh["old_start"], 0);
+    assert_eq!(uh["old_lines"], 0);
+    assert_eq!(uh["new_start"], 1);
+    assert_eq!(uh["new_lines"], 2);
+    assert_eq!(uh["lines"][0]["text"], "fn u1() {}");
+    assert_eq!(uh["lines"][1]["new"], 2);
+
+    assert_eq!(by_path("assets.bin")["status"], "added");
+    assert_eq!(by_path("assets.bin")["hunks"].as_array().unwrap().len(), 0);
+    assert_eq!(by_path("shot.png")["status"], "added");
+    assert_eq!(by_path("shot.png")["hunks"].as_array().unwrap().len(), 0);
+
+    // Mutually exclusive flags and doc review rejection (exit 2).
+    env.trv(&["review", "show", &rv, "--working-tree", "--combined"]).fails(2);
+    env.trv(&["review", "show", &rv, "--working-tree", "--sha", &sha[..7]]).fails(2);
+    let doc_rv = env.doc_review(&repo, "notes.md", "# Notes\n");
+    env.trv(&["review", "show", &doc_rv, "--working-tree"]).fails(2);
+}
+
+#[test]
+fn working_tree_thread_add_relocate_and_survive_commit() {
+    let env = Env::new();
+    let (repo, rv) = code_repo(&env);
+    let sha = commits(&env, &rv)[1]["sha"].as_str().unwrap().to_string();
+
+    // Modify tracked file and add untracked file.
+    std::fs::write(repo.join("src/lib.rs"), "fn a() {}\nfn b() { todo!() }\nfn c() {}\nfn d() {}\nfn wip() {}\n").unwrap();
+    std::fs::write(repo.join("src/new.rs"), "fn alpha() {}\nfn beta() {}\n").unwrap();
+
+    // Validation: out-of-hunk lines -> exit 2 with --working-tree hint; conflicts -> exit 2.
+    let e = env
+        .trv(&["thread", "add", &rv, "--working-tree", "--file", "src/new.rs", "--side", "new", "--lines", "9-9", "--body", "out"])
+        .fails(2);
+    assert!(e["hint"].as_str().unwrap().contains("--working-tree"));
+    env.trv(&["thread", "add", &rv, "--working-tree", "--sha", &sha[..7], "--file", "src/lib.rs", "--body", "x"]).fails(2);
+
+    // Add working-tree threads on modified tracked line, untracked line, and file-level.
+    let t1 = env
+        .trv(&["thread", "add", &rv, "--working-tree", "--file", "src/lib.rs", "--side", "new", "--lines", "5-5", "--body", "check wip"])
+        .ok();
+    assert!(t1["thread"]["anchor"]["sha"].is_null());
+    assert_eq!(t1["thread"]["anchor"]["quote"], "fn wip() {}");
+    assert_eq!(t1["thread"]["anchor"]["line_start"], 5);
+
+    let t2 = env
+        .trv(&["thread", "add", &rv, "--working-tree", "--file", "src/new.rs", "--side", "new", "--lines", "2-2", "--body", "check beta"])
+        .ok();
+    assert!(t2["thread"]["anchor"]["sha"].is_null());
+    assert_eq!(t2["thread"]["anchor"]["quote"], "fn beta() {}");
+    assert_eq!(t2["thread"]["anchor"]["line_start"], 2);
+
+    let t3 = env.trv(&["thread", "add", &rv, "--working-tree", "--file", "src/new.rs", "--body", "file note"]).ok();
+    assert_eq!(t3["thread"]["anchor"]["kind"], "file");
+    assert!(t3["thread"]["anchor"]["sha"].is_null());
+
+    // Edit both files before committing (shift lines down) -> refresh relocates both threads.
+    std::fs::write(
+        repo.join("src/lib.rs"),
+        "fn a() {}\nfn b() { todo!() }\nfn c() {}\nfn d() {}\n// comment\nfn wip() {}\n",
+    )
+    .unwrap();
+    std::fs::write(repo.join("src/new.rs"), "// top\n// top2\nfn alpha() {}\nfn beta() {}\n").unwrap();
+
+    let s = env.trv(&["review", "show", &rv, "--refresh"]).ok();
+    let c1 = s["threads"].as_array().unwrap().iter().find(|t| t["id"] == "c1").unwrap();
+    let c2 = s["threads"].as_array().unwrap().iter().find(|t| t["id"] == "c2").unwrap();
+    assert_eq!(c1["anchor"]["line_start"], 6);
+    assert_eq!(c1["outdated"], false);
+    assert_eq!(c2["anchor"]["line_start"], 4);
+    assert_eq!(c2["outdated"], false);
+
+    // Commit both files -> refresh keeps both threads anchored via combined_diff.
+    env.git(&repo, &["add", "src/lib.rs", "src/new.rs"]);
+    env.git(&repo, &["commit", "-qm", "commit wip and new"]);
+
+    let after = env.trv(&["review", "show", &rv, "--refresh"]).ok();
+    assert_eq!(after["working_files"].as_array().unwrap().len(), 0);
+    let c1 = after["threads"].as_array().unwrap().iter().find(|t| t["id"] == "c1").unwrap();
+    let c2 = after["threads"].as_array().unwrap().iter().find(|t| t["id"] == "c2").unwrap();
+    assert_eq!(c1["anchor"]["line_start"], 6);
+    assert_eq!(c1["outdated"], false);
+    assert_eq!(c2["anchor"]["line_start"], 4);
+    assert_eq!(c2["outdated"], false);
+
+    // --working-tree is rejected on doc reviews (exit 2).
+    let doc_rv = env.doc_review(&repo, "notes.md", "# Notes\n");
+    env.trv(&["thread", "add", &doc_rv, "--working-tree", "--file", "notes.md", "--body", "x"]).fails(2);
+}
+
+#[test]
+fn working_tree_viewed_set_unset_and_auto_clear() {
+    let env = Env::new();
+    let (repo, rv) = code_repo(&env);
+    let sha = commits(&env, &rv)[0]["sha"].as_str().unwrap().to_string();
+
+    std::fs::write(repo.join("src/lib.rs"), "fn a() {}\nfn b() { todo!() }\nfn c() {}\nfn d() {}\nfn w() {}\n").unwrap();
+    std::fs::write(repo.join("src/untracked.rs"), "fn u() {}\n").unwrap();
+
+    // Validation: conflicts with --sha and rejected on doc reviews (exit 2).
+    env.trv(&["--as", "reviewer", "viewed", "set", &rv, "--working-tree", "--sha", &sha[..7], "--all"]).fails(2);
+    let doc_rv = env.doc_review(&repo, "notes.md", "# Notes\n");
+    env.trv(&["--as", "reviewer", "viewed", "set", &doc_rv, "--working-tree", "--all"]).fails(2);
+
+    // Mark working-tree files viewed.
+    let set = env.trv(&["--as", "reviewer", "viewed", "set", &rv, "--working-tree", "--file", "src/untracked.rs"]).ok();
+    assert_eq!(set["sha"], "working-tree");
+
+    let s = env.trv(&["review", "show", &rv]).ok();
+    let wf = s["working_files"].as_array().unwrap();
+    let u = wf.iter().find(|f| f["path"] == "src/untracked.rs").unwrap();
+    let l = wf.iter().find(|f| f["path"] == "src/lib.rs").unwrap();
+    assert_eq!(u["viewed"], true);
+    assert_eq!(l["viewed"], false);
+
+    // viewed list distinguishes working-tree marks with sha == "working-tree".
+    let vl = env.trv(&["viewed", "list", &rv]).ok();
+    assert_eq!(vl["marks"].as_array().unwrap().len(), 1);
+    assert_eq!(vl["marks"][0]["sha"], "working-tree");
+    assert_eq!(vl["marks"][0]["path"], "src/untracked.rs");
+    assert_eq!(vl["marks"][0]["viewed"], true);
+
+    // Modifying the working-tree file auto-clears viewed to false.
+    std::fs::write(repo.join("src/untracked.rs"), "fn u() { 2 }\n").unwrap();
+    let s2 = env.trv(&["review", "show", &rv]).ok();
+    let u2 = s2["working_files"].as_array().unwrap().iter().find(|f| f["path"] == "src/untracked.rs").unwrap();
+    assert_eq!(u2["viewed"], false);
+    let vl2 = env.trv(&["viewed", "list", &rv]).ok();
+    assert_eq!(vl2["marks"][0]["viewed"], false);
+
+    // Unset working-tree marks cleanly.
+    let unset = env.trv(&["--as", "reviewer", "viewed", "unset", &rv, "--working-tree", "--all"]).ok();
+    assert_eq!(unset["sha"], "working-tree");
+    let vl3 = env.trv(&["viewed", "list", &rv]).ok();
+    assert_eq!(vl3["marks"].as_array().unwrap().len(), 0);
+}
