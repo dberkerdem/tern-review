@@ -8,6 +8,7 @@ on:
 jobs:
   cli:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-24.04, macos-15]
     runs-on: ${{ matrix.os }}
@@ -32,6 +33,7 @@ jobs:
       - name: Install luau
         run: |
           curl -fsSL -o luau.zip https://github.com/luau-lang/luau/releases/latest/download/luau-ubuntu.zip
+          mkdir -p "$HOME/.local/bin"
           unzip -q luau.zip -d "$HOME/.local/bin"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       # Type checks need Tern's definitions (`tern plugin types`), so CI runs the unit tests only.

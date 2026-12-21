@@ -186,6 +186,8 @@ fn doc_and_skill_examples_are_real_commands() {
         let text = std::fs::read_to_string(format!("{root}/{f}")).unwrap();
         let (blocks, inline) = examples(&text);
         for ex in blocks {
+            // Only the trv part of a shell line: stop at a redirect, pipe or chain.
+            let ex = ex.split(' ').take_while(|w| !matches!(*w, ">" | ">>" | "|" | "&&" | ";")).collect::<Vec<_>>().join(" ");
             let ex = ex.replace("RV", "rv_1").replace(" cN", " c1").replace(" mN", " m1").replace("CMD", "x");
             if is_template(&ex) {
                 continue;
