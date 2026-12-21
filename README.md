@@ -15,7 +15,7 @@ flowchart LR
 
 ## Install
 
-Needs Tern, `git`, and (to build from source) a Rust toolchain.
+Needs Tern (see [which version](#tern-versions)), `git`, and (to build from source) a Rust toolchain.
 
 1. **The `trv` CLI.** Download the archive for your system from the releases page and put `trv` on your `PATH`, or install it from the repository root:
 
@@ -121,6 +121,25 @@ tern open .tern-review/rv_42.review
 ### Requirements on `PATH`
 
 The plugin needs `git` on the `PATH` that Tern's daemon sees (`trv` runs it), and finds `trv` itself through the login shell or its `cli_path` setting. Neither the plugin nor `trv` runs `tern`; a script or agent opens a review with `tern open <repo>/.tern-review/rv_42.review`.
+
+### Tern versions
+
+| Tern | Plugin commit that works |
+|---|---|
+| 1.0.1 | `8f6a7d4` or older |
+| Built from `main`, at `680acb330` (2026-12-21) or later | `7aa1b2f` or newer |
+
+Tern does not compare versions: an older Tern refuses the plugin with `unknown capability "lsp"`.
+
+| The plugin uses | Since | In Tern 1.0.1 |
+|---|---|---|
+| Own icons | [#91](https://github.com/stencil-hq/tern/pull/91) | yes |
+| `agent_finished`, `agent_state` and `pane_closed` events | before 1.0.1 | yes |
+| Clickable diff lines | [#249](https://github.com/stencil-hq/tern/pull/249) | no |
+| Commands and keys scoped to a review block | [#259](https://github.com/stencil-hq/tern/pull/259) | no |
+| Language server queries (`lsp`) | [#264](https://github.com/stencil-hq/tern/pull/264) | no |
+
+`plugin/tern.d.luau` is Tern's own list of the plugin API, copied from commit `051db6c5b`. It is used only to check the code; at run time Tern provides the API. To use a newer Tern feature, run that Tern's `tern plugin types plugin`, then update this section in the same commit.
 
 ## What ships
 

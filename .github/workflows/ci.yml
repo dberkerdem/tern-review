@@ -40,5 +40,11 @@ jobs:
           mkdir -p "$HOME/.local/bin"
           unzip -q luau.zip -d "$HOME/.local/bin"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      # Type checks need Tern's definitions (`tern plugin types`), so CI runs the unit tests only.
+      - name: Install luau-lsp
+        run: |
+          curl -fsSL -o luau-lsp.zip https://github.com/JohnnyMorganz/luau-lsp/releases/download/1.71.0/luau-lsp-linux-x86_64.zip
+          unzip -q luau-lsp.zip -d "$HOME/.local/bin"
       - run: luau plugin/tests/model_test.luau
+      - name: Check against the pinned Tern API
+        working-directory: plugin
+        run: luau-lsp analyze --platform=standard --flag LuauSolverV2=false --definitions=@tern=tern.d.luau --ignore='tests/**' host.luau window.luau lib/*.luau
