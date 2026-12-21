@@ -1,0 +1,3 @@
+disallowed-methods = [
+    { path = "std::process::exit", reason = "only trv-cli/src/main.rs maps errors to exit codes" },
+]

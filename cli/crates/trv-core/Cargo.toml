@@ -1,0 +1,20 @@
+[package]
+name = "trv-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+notify = "9.0.1"
+process-wrap = { version = "11.1.0", features = ["std"] }
+pulldown-cmark = "0.13.6"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+similar = "3.3.0"
+trv-config = { version = "0.1.0", path = "../trv-config" }
+trv-contract = { version = "0.1.0", path = "../trv-contract" }
+trv-store = { version = "0.1.0", path = "../trv-store" }
+
+[lints]
+workspace = true

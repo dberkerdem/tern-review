@@ -1,0 +1,13 @@
+[package]
+name = "trv-config"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde_json = "1.0.157"
+toml_edit = "0.25.22"
+trv-contract = { version = "0.1.0", path = "../trv-contract" }
+
+[lints]
+workspace = true

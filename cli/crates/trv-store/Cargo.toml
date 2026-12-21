@@ -1,0 +1,13 @@
+[package]
+name = "trv-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+trv-config = { version = "0.1.0", path = "../trv-config" }
+trv-contract = { version = "0.1.0", path = "../trv-contract" }
+
+[lints]
+workspace = true

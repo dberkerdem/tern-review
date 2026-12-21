@@ -1,0 +1,104 @@
+# tern-review
+
+A Tern plugin for human/agent review conversations on documents and code. You read, you comment, the agent answers under your comment. Everything stays local on your machine.
+
+Details: [REQUIREMENTS.md](REQUIREMENTS.md) (what), [ARCHITECTURE.md](ARCHITECTURE.md) (how), [CLI.md](CLI.md) (CLI contract).
+
+```mermaid
+flowchart LR
+    Agent -->|optional: open threads with trv thread add| DB[("reviews.db in DATA")]
+    You -->|read, comment, resolve| Block[Tern review block]
+    Block <--> DB
+    Block -->|"answer thread c3"| Agent
+    Agent -->|reply: fixed / pushback / question| DB
+```
+
+## What it does
+
+### Two kinds of review
+
+| Kind | You review | You comment on |
+|---|---|---|
+| Document | One or more files, Markdown drawn with Mermaid diagrams | Selected text |
+| Code | A PR or branch, one commit at a time | One line or a range of lines in the diff |
+
+Document review comes first; code review second.
+
+### Threads with the agent
+
+- Every reviewer comment and every agent thread has a short id (`c1`, `c2`, ...).
+- Write several comments as drafts, then send them as one round. Or ask about one thread right away.
+- The agent answers each thread with `fixed` (changed the code or doc), `pushback` (disagrees, says why) or `question`.
+- You reply, resolve, or reopen. Only you resolve; agents reply.
+- When the code or text moves, threads follow it. A thread whose text is gone is marked outdated.
+- Threads survive Tern and agent restarts.
+
+### Reading and navigation
+
+- Colors: blocking red, question amber, nit gray, resolved green. Agent threads are underlined, yours are highlighted, and every mark has a badge (`c2 · agent · blocking`). Change them in `config.toml` under `[colors]`.
+- Each thread card has Resolve/Reopen, Ask and Collapse buttons; the keys do the same.
+- Inline thread cards directly under the text they belong to (resolved threads start collapsed); plain keys: `j`/`k` move (threads in docs, line cursor in diffs), `⇧↑`/`⇧↓` extend line selection in diffs, `n`/`N` next/previous agent thread across files and commits (with header buttons and an `agent 3/11` counter), `x`/`X` collapse/expand one or all threads, `J`/`K` files, `[`/`]` commits, `c` comment on selection, `Enter` focus reply field (`Enter` or `Esc` with text saves a draft; `⇧Enter` new line; `d` deletes a draft), `t` cycle severity (new comments start as `question`), `r`/`R` resolve/reopen, `a` ask agent, `o` open in editor, `y` copy ref, `f` filter (`all`, `agent`, `open`, `blocking`), `v` mark viewed, `s` send round, `h`/`?` help popup.
+- Mark a file viewed; the mark clears if the file changes.
+- See what changed since your last look (later).
+- Live updates: agent replies, edits to the document, and new commits show up without reloading.
+
+### Tern integration
+
+- Tern's own shortcuts keep working (⇧⌘E, ⇧⌘G, ⇧⌘⏎ zoom, palette, tabs).
+- ⌘P inside a review jumps to a file of the review; outside, it works as usual.
+- ⇧⌘F searches the reviewed repo.
+- Open a review from the palette, a shortcut, or `tern open <repo>/.tern-review/rv_42.review` from any script.
+- Questions go to the agent working in the repo, or to a pinned agent command set with `trv review create --agent-command ...` or `trv review pin RV --command ...`.
+- Annotate any Markdown file right after opening it in Tern: select text (or not) and press **⌥⌘C**. The first comment creates the review; just reading writes nothing.
+- **⌥⌘R** ("Review this file") opens the inline review beside the file, creating it if needed.
+- Want every Markdown file to open in the review view? `trv config set review.open_markdown true` (off by default). Press `o` there to get Tern's editor.
+
+### Where reviews live
+
+- All reviews of all checkouts live in one central SQLite database, `reviews.db`, inside Tern's per-plugin data folder (macOS: `~/Library/Application Support/Tern/plugin-data/tern-review/`). Move it with `store.path` in `config.toml`.
+- Each checkout keeps only a tiny pointer file `<repo>/.tern-review/rv_42.review` (`{"v":1,"id":42}`), hidden from git via `info/exclude`, so `tern open` places the block in the repo and ⇧⌘F searches it.
+- Documents outside git are off by default; `trv config set docs.outside_git true` turns them on. Their pointer files live in `DATA/docs/`.
+- Deleting a worktree leaves its reviews in `reviews.db`; reads mark them `"orphaned": true`.
+- Cleanup is always explicit: `trv prune --keep 30d` (removes old approved/closed and old orphaned reviews) and `trv review rm RV`. Both support `--dry-run`.
+
+Note: `git clean -fdX` and `git stash --all` remove or move the `.tern-review/` pointer file because it is ignored, though the review itself stays in `reviews.db`.
+
+### Workflow examples
+
+**Pre-review by an agent.** `tern-review` has no built-in pre-review flow. A workflow can do one by telling any agent to open threads before the human reads:
+
+```sh
+trv review create --base origin/main
+# Agent inspects the diff and opens threads:
+trv thread add rv_42 --key null-check-login --sha 9c1e --file src/auth.rs \
+    --side new --lines 40-44 --severity blocking --source reviewer-agent \
+    --body "login() unwraps a missing user"
+# Human opens the review in Tern:
+trv review open rv_42
+```
+
+**Optional cleanup hook.** If you use Worktrunk, a `post-remove` hook can run `trv prune --keep 30d` after removing a worktree.
+
+### Requirements on `PATH`
+
+`git` and `tern` must be on the `PATH` that Tern's daemon sees; a missing program gives a clear error naming it. The plugin has a `cli_path` setting to locate `trv` itself.
+
+## What ships
+
+| Part | Language | Job |
+|---|---|---|
+| Tern plugin | Luau | The review screen |
+| `trv` CLI | Rust | Saves and checks everything (one central SQLite database `reviews.db`), watches for changes. Agent friendly: JSON by default when piped, stable exit codes, `trv schema`. See [CLI.md](CLI.md). |
+| Agent skill | `SKILL.md` | Teaches any coding agent how to take part in review threads with the CLI |
+
+## What it does not do
+
+- Post comments to GitHub.
+- Show stacked PRs.
+- Rate agent threads (thumbs up/down).
+- Decide when or how a review starts, write pre-review summaries, keep reviewer personas, or start an agent session beside the review: that is up to you, a script, or a workflow tool.
+- Send anything over the network.
+
+## License
+
+MIT.

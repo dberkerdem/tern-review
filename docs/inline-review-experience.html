@@ -1,0 +1,897 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Inline Markdown review · Tern</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0d0f12; --panel: #15181d; --bar: #1d2128; --edge: #383e48;
+    --text: #edf0f5; --dim: #acb4c0; --accent: #c2d2e6; --wash: #293441;
+    --mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.45 system-ui, sans-serif; }
+  main { width: min(1000px, 94%); margin: auto; padding: 28px 0 54px; }
+  h1,h2,h3,h4,p,figure,pre,ul,blockquote { margin: 0; }
+  h1 { font-size: clamp(25px, 3vw, 34px); letter-spacing: -.04em; line-height: 1.2; }
+  h2 { font-size: 21px; letter-spacing: -.025em; line-height: 1.3; }
+  .mast, .brand, .bar, .tools, .intro, nav, .label, .field, figcaption, .frame-title { display: flex; align-items: center; gap: 10px; }
+  .mast, .bar, .intro, .label, .field { justify-content: space-between; }
+  .mast { flex-wrap: wrap; border-bottom: 1px solid var(--edge); padding-bottom: 20px; }
+  .brand, .num, .group, .note, .tools, .tag { font: 13px/1.4 var(--mono); color: var(--dim); }
+  .brand, .group { text-transform: uppercase; letter-spacing: .11em; font-weight: 600; color: var(--accent); }
+  .brand { margin-bottom: 8px; }
+  .brand svg { width: 24px; height: 20px; }
+  nav { float: right; margin: 18px 0 0 12px; }
+  .intro { padding-top: 18px; margin-bottom: 14px; min-height: 56px; flex-wrap: wrap; }
+  .block { clear: both; }
+  .frame-title { gap: 16px; }
+  #player { padding-bottom: 12px; border-bottom: 1px solid var(--edge); }
+  #player canvas { display: block; width: 100%; }
+  #autoplay::before { content: ''; width: 8px; height: 8px; border-radius: 50%; border: 1px solid currentColor; }
+  #autoplay[aria-pressed="true"] { background: var(--wash); border-color: var(--accent); }
+  #autoplay[aria-pressed="true"]::before { background: var(--accent); }
+  .folded .doc > * + * { margin-top: 6px; }
+  .folded .doc { padding-block: 14px; }
+  .num { color: var(--accent); font-size: 14px; padding-right: 16px; border-right: 1px solid var(--edge); white-space: nowrap; }
+  .num b { color: var(--text); font-size: 16px; }
+  button, kbd { color: var(--text); background: var(--bar); border: 1px solid #484e58; border-radius: 5px; font: 14px var(--mono); }
+  kbd { display: inline-block; padding: 2px 6px; border-bottom-width: 2px; white-space: nowrap; }
+  button { display: flex; align-items: center; gap: 10px; padding: 9px 14px; border-radius: 8px; cursor: pointer; }
+  button svg { width: 16px; height: 16px; }
+  button:hover:enabled { background: var(--wash); border-color: var(--accent); }
+  button:focus-visible, .page:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  button:disabled { opacity: .45; cursor: default; }
+  #next:enabled { background: var(--accent); color: #13181f; }
+  #next:hover:enabled { background: #e1ebf7; }
+  [hidden] { display: none !important; }
+  .block, .mini, .keys { border: 1px solid var(--edge); background: var(--panel); border-radius: 13px; overflow: hidden; }
+  .block { position: relative; box-shadow: 0 10px 26px #0003; }
+  .bar { background: var(--bar); padding: 12px 20px; border-bottom: 1px solid var(--edge); font: 14px/1.5 var(--mono); flex-wrap: wrap; }
+  .bar strong { color: var(--accent); font-weight: 600; }
+  .tools { gap: 6px; }
+  .tools kbd { font-size: 13px; padding: 1px 6px; }
+  .status { color: var(--accent); font-size: 13px; }
+  .page { --viewport: 540px; }
+  .doc { flex: none; padding: 18px 6%; line-height: 1.45; }
+  .doc > * + * { margin-top: 12px; }
+  .doc h3 { font-size: 25px; letter-spacing: -.025em; }
+  .doc h3 span, .hint, .gutter { color: var(--dim); }
+  mark { color: #eef5ff; background: #354355; padding: 1px 2px; border-radius: 3px; }
+  ul { padding-left: 1.4em; }
+  li::marker { color: var(--accent); }
+  pre, .source { padding: 10px 15px; border-radius: 7px; background: #0e1116; border: 1px solid #313741; font: 14px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+  code { font-family: var(--mono); }
+  .thread { position: relative; margin: 8px 0 0 32px; padding: 10px 15px; border-radius: 8px; border: 1px solid #424d5c; background: #1e252e; font: 14px/1.5 var(--mono); }
+  .thread::before { content: ''; position: absolute; top: -4px; left: -22px; width: 15px; height: 20px; border: solid #647180; border-width: 0 0 1px 1px; border-bottom-left-radius: 6px; }
+  .selected { outline: 2px solid var(--accent); outline-offset: -1px; background: #222b36; }
+  .compact { padding-block: 5px; background: #191f26; color: #c1c9d5; }
+  .label { margin-bottom: 5px; color: var(--accent); font-weight: 600; flex-wrap: wrap; }
+  .thread b, .thread strong { color: var(--accent); font-weight: 600; }
+  .thread p + p { margin-top: 3px; }
+  .field { background: #11161c; border: 1px solid #404b59; padding: 5px 10px; margin-top: 8px; border-radius: 5px; color: var(--dim); flex-wrap: wrap; }
+  .hint, .tag { font-size: 13px; font-weight: 400; }
+  .typing { color: var(--text); border-color: var(--accent); align-items: flex-end; }
+  .caret { border-right: 2px solid var(--accent); animation: blink 1.1s step-end infinite; }
+  @keyframes blink { 50% { border-color: transparent; } }
+  @media (prefers-reduced-motion: reduce) { .caret { animation: none; } }
+  blockquote { border-left: 2px solid var(--accent); padding-left: 10px; margin: 6px 0; color: var(--accent); }
+  .selection { background: #52657e; outline: 1px solid var(--accent); }
+  .dot { display: inline-block; width: 9px; height: 9px; margin-right: 7px; border-radius: 50%; background: var(--accent); }
+  figcaption { align-items: baseline; padding: 15px 0 20px; gap: 13px; line-height: 1.6; }
+  figcaption::before { content: '›'; font: bold 23px var(--mono); color: var(--accent); }
+  .veil { position: absolute; inset: 0; display: grid; place-items: center; background: #06090dbd; }
+  .popup { width: min(680px, 94%); padding: 22px 26px; border: 1px solid #617084; background: var(--bar); box-shadow: 0 18px 50px #0009; border-radius: 12px; }
+  .popup h3 { font-size: 20px; }
+  .popup .hint { font: 14px var(--mono); }
+  .shortcuts { display: grid; grid-template-columns: 1.1fr 1fr 1fr; gap: 22px; margin: 18px 0; border-block: 1px solid var(--edge); padding: 18px 0; }
+  .shortcuts p { margin-top: 10px; font-size: 14px; }
+  .shortcuts kbd { margin-right: 4px; font-size: 13px; }
+  .tern { font: 14px/1.6 var(--mono); color: var(--accent); }
+  .extra { margin: 12px 0 26px; border: 1px solid var(--edge); border-radius: 13px; padding: 22px 26px; background: #12151a; }
+  .extra > p { margin: 8px 0 18px; color: #c7ccd5; }
+  .diagram { display: grid; grid-template-columns: 1fr 100px 1fr; align-items: center; }
+  .mini { align-self: stretch; border-radius: 9px; font-size: 14px; }
+  .mini .bar { font-size: 13px; padding: 8px 14px; }
+  .mini-body { padding: 14px; }
+  .mini .thread { font-size: 13px; margin-left: 24px; padding: 7px 10px; }
+  .source { background: none; border: none; padding: 14px; line-height: 1.9; }
+  .gutter { margin-right: 14px; }
+  .bridge { display: grid; justify-items: center; gap: 6px; }
+  .bridge svg { width: 80px; height: 14px; color: var(--accent); }
+  .keys { margin-top: 12px; }
+  table { width: 100%; border-collapse: collapse; text-align: left; font-size: 14px; }
+  th,td { padding: 11px 16px; vertical-align: baseline; }
+  th { width: 13%; }
+  td kbd { margin: 3px 4px 3px 0; font-size: 13px; }
+  td span { display: inline-block; margin-right: 18px; }
+  tr + tr, tfoot { border-top: 1px solid var(--edge); }
+  tfoot { background: var(--bar); }
+  @media (max-width: 760px) {
+    main { padding-top: 16px; }
+    .note { font-size: 12px; }
+    .doc, .extra { padding: 14px; }
+    .thread { font-size: 13px; margin-left: 20px; padding: 8px; overflow-wrap: anywhere; }
+    .thread::before { left: -15px; width: 10px; }
+    .bar { padding: 9px 12px; font-size: 13px; gap: 4px; }
+    .diagram { grid-template-columns: 1fr; gap: 10px; }
+    .bridge { display: flex; justify-content: center; gap: 0; }
+    .bridge svg { width: 38px; transform: rotate(90deg); }
+    .shortcuts { grid-template-columns: 1fr 1fr; gap: 14px; margin: 10px 0; padding: 10px 0; }
+    .shortcuts p { margin-top: 6px; }
+    .popup { padding: 12px; }
+    .popup .label { gap: 4px; }
+    .page { --viewport: 620px; }
+    th,td { padding: 8px; }
+    .intro { gap: 12px; }
+    .frame-title { gap: 9px; }
+    .num { padding-right: 9px; }
+    nav { float: none; justify-content: flex-end; }
+  }
+  @media (max-width: 490px) {
+    .shortcuts { display: block; }
+    .shortcuts .group { margin-top: 8px; }
+    .shortcuts p { display: inline-block; margin-right: 8px; }
+    .shortcuts p, .tern, .popup .hint { font-size: 13px; }
+    .page { --viewport: 710px; }
+    nav { margin-left: 0; gap: 6px; flex-wrap: wrap; }
+    button { padding: 9px 10px; gap: 6px; }
+    h2 { font-size: 18px; }
+  }
+  @media print {
+    nav, #player { display: none; }
+    figure, .extra, .keys { break-inside: avoid; }
+  }
+</style>
+<script type="importmap">{"imports":{"three":"./vendor/three.module.js"}}</script>
+</head>
+<body>
+<main>
+  <header class="mast">
+    <div>
+      <div class="brand"><svg viewBox="0 0 26 20" aria-hidden="true"><path d="M1 4 11 8 23 1 15 12 9 18 10 11Z M10 11 23 1 M15 12 24 14 17 9" stroke="currentColor" fill="none" stroke-linejoin="round" stroke-width="1.6"/></svg>Tern / Review block</div>
+      <h1>Inline Markdown review</h1>
+    </div>
+    <p class="note">Colors for severity: to be decided.</p>
+  </header>
+  <nav aria-label="Storyboard" hidden>
+    <button type="button" id="autoplay" aria-pressed="false">Autoplay</button>
+    <button type="button" id="prev"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M15 8H1m6-6L1 8l6 6" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>Prev</button>
+    <button type="button" id="next">Next<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 8h14M9 2l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></button>
+  </nav>
+  <figure id="player" aria-live="polite" hidden>
+    <div class="intro">
+      <div class="frame-title"><span class="num"></span><h2></h2></div>
+    </div>
+    <div class="block"><canvas role="img"></canvas></div>
+    <figcaption></figcaption>
+  </figure>
+  <section aria-label="Review storyboard">
+    <figure aria-labelledby="frame-1">
+      <div class="intro">
+        <div class="frame-title"><span class="num"><b>01</b> / 10</span><h2 id="frame-1">Open the review</h2></div>
+      </div>
+      <div class="block">
+        <div class="bar">
+          <span><strong>rv_43</strong> · design.md · 3 open · 1 blocking · agent 2/5</span>
+          <span class="tools"><kbd>h</kbd> help</span>
+        </div>
+        <div class="page" role="region" aria-label="design.md" tabindex="0">
+          <div class="doc">
+            <h3><span>#</span> Storage</h3>
+            <p>Each review has <mark>its own folder</mark> for comments and drafts.</p>
+            <div class="thread compact">c2 · nit · resolved · 2 replies · agent: fixed</div>
+            <p>Keep the <mark>original document</mark> in place, even outside Git.</p>
+            <div class="thread selected">
+              <div class="label">c4 · question</div>
+              <p><b>agent:</b> Does this include files outside Git?</p>
+              <p><b>you:</b> Yes, keep those files in place too.</p>
+              <p><b>agent (fixed):</b> I added that case.</p>
+              <div class="field">Reply… <span class="hint">Enter save · Esc leave</span></div>
+            </div>
+            <ul><li><code>review.json</code> holds the threads.</li><li><code>drafts.json</code> holds unsent replies.</li></ul>
+            <p>Update the <mark>review file</mark> in place when a comment changes.</p>
+            <div class="thread">
+              <div class="label">c5 · blocking</div>
+              <p><b>agent:</b> A crash during a write could erase every comment.</p>
+              <div class="field">Reply… <span class="hint">Enter save · Esc leave</span></div>
+            </div>
+            <p>Keep a backup for <mark>seven days</mark>.</p>
+            <div class="thread">
+              <div class="label">c6 · question</div>
+              <p><b>agent:</b> Why seven days?</p>
+              <div class="field">Reply… <span class="hint">Enter save · Esc leave</span></div>
+            </div>
+            <pre><code>[storage]
+backup_days = 7</code></pre>
+            <p>Delete the backup when the retention period ends.</p>
+          </div>
+        </div>
+      </div>
+      <figcaption><span>Open the review block in Tern. Counts appear at the top, open threads expand, and resolved threads take one line.</span></figcaption>
+    </figure>
+    <figure aria-labelledby="frame-2">
+      <div class="intro">
+        <div class="frame-title"><span class="num"><b>02</b> / 10</span><h2 id="frame-2">Jump to the next agent thread</h2></div>
+      </div>
+      <div class="block">
+        <div class="bar">
+          <span><strong>rv_43</strong> · design.md · 3 open · 1 blocking · agent 3/5</span>
+          <span class="tools"><kbd>h</kbd> help</span>
+        </div>
+        <div class="page scrolled" role="region" aria-label="design.md" tabindex="0">
+          <div class="doc">
+            <h3><span>#</span> Storage</h3>
+            <p>Each review has <mark>its own folder</mark> for comments and drafts.</p>
+            <div class="thread compact">c2 · nit · resolved · 2 replies · agent: fixed</div>
+            <p>Keep the <mark>original document</mark> in place, even outside Git.</p>
+            <div class="thread">
+              <div class="label">c4 · question</div>
+              <p><b>agent:</b> Does this include files outside Git?</p>
+              <p><b>you:</b> Yes, keep those files in place too.</p>
+              <p><b>agent (fixed):</b> I added that case.</p>
+              <div class="field">Reply… <span class="hint">Enter save · Esc leave</span></div>
+            </div>
+            <ul><li><code>review.json</code> holds the threads.</li><li><code>drafts.json</code> holds unsent replies.</li></ul>
+            <p>Update the <mark>review file</mark> in place when a comment changes.</p>
+            <div class="thread selected">
+              <div class="label">c5 · blocking</div>
+              <p><b>agent:</b> A crash during a write could erase every comment.</p>
+              <div class="field">Reply… <span class="hint">Enter save · Esc leave</span></div>
+            </div>
+            <p>Keep a backup for <mark>seven days</mark>.</p>
+            <div class="thread">
+              <div class="label">c6 · question</div>
+              <p><b>agent:</b> Why seven days?</p>
+              <div class="field">Reply… <span class="hint">Enter save · Esc leave</span></div>
+            </div>
+            <pre><code>[storage]
+backup_days = 7</code></pre>
+            <p>Delete the backup when the retention period ends.</p>
+          </div>
+        </div>
+      </div>
+      <figcaption><span>Press <kbd>n</kbd> to jump to c5. The document scrolls to the selected thread, and the counter changes to agent 3/5.</span></figcaption>
+    </figure>
+    <figure aria-labelledby="frame-3">
+      <div class="intro">
+        <div class="frame-title"><span class="num"><b>03</b> / 10</span><h2 id="frame-3">Write a reply</h2></div>
+      </div>
+      <div class="block">
+        <div class="bar">
+          <span><strong>rv_43</strong> · design.md · 3 open · 1 blocking · agent 3/5</span>
+          <span class="tools"><kbd>h</kbd> help</span>
+        </div>
+        <div class="page scrolled" role="region" aria-label="design.md" tabindex="0">
+          <div class="doc">
+            <h3><span>#</span> Storage</h3>
+            <p>Each review has <mark>its own folder</mark> for comments and drafts.</p>
+            <div class="thread compact">c2 · nit · resolved · 2 replies · agent: fixed</div>
+            <p>Keep the <mark>original document</mark> in place, even outside Git.</p>
+            <div class="thread">
+              <div class="label">c4 · question</div>
+              <p><b>agent:</b> Does this include files outside Git?</p>
+              <p><b>you:</b> Yes, keep those files in place too.</p>
+              <p><b>agent (fixed):</b> I added that case.</p>
+              <div class="field">Reply… <span class="hint">Enter save · Esc leave</span></div>
+            </div>
+            <ul><li><code>review.json</code> holds the threads.</li><li><code>drafts.json</code> holds unsent replies.</li></ul>
+            <p>Update the <mark>review file</mark> in place when a comment changes.</p>
+            <div class="thread selected">
+              <div class="label">c5 · blocking</div>
+              <p><b>agent:</b> A crash during a write could erase every comment.</p>
+              <div class="field typing"><span>Write to a temporary file first.<br>Then replace the old file.<span class="caret"></span></span><span class="hint">Enter save · Esc leave</span></div>
+            </div>
+            <p>Keep a backup for <mark>seven days</mark>.</p>
+            <div class="thread">
+              <div class="label">c6 · question</div>
+              <p><b>agent:</b> Why seven days?</p>
+              <div class="field">Reply… <span class="hint">Enter save · Esc leave</span></div>
+            </div>
+            <pre><code>[storage]
+backup_days = 7</code></pre>
+            <p>Delete the backup when the retention period ends.</p>
+          </div>
+        </div>
+      </div>
+      <figcaption><span>Press <kbd>Enter</kbd> and type two lines. While you type, all keys go to the field except <kbd>Enter</kbd> to save and <kbd>Esc</kbd> to leave.</span></figcaption>
+    </figure>
+    <figure aria-labelledby="frame-4">
+      <div class="intro">
+        <div class="frame-title"><span class="num"><b>04</b> / 10</span><h2 id="frame-4">Save the draft</h2></div>
+      </div>
+      <div class="block">
+        <div class="bar">
+          <span><strong>rv_43</strong> · design.md · 3 open · 1 blocking · agent 3/5</span>
+          <span class="tools"><kbd>h</kbd> help</span>
+        </div>
+        <div class="page scrolled" role="region" aria-label="design.md" tabindex="0">
+          <div class="doc">
+            <h3><span>#</span> Storage</h3>
+            <p>Each review has <mark>its own folder</mark> for comments and drafts.</p>
+            <div class="thread compact">c2 · nit · resolved · 2 replies · agent: fixed</div>
+            <p>Keep the <mark>original document</mark> in place, even outside Git.</p>
+            <div class="thread">
+              <div class="label">c4 · question</div>
+              <p><b>agent:</b> Does this include files outside Git?</p>
+              <p><b>you:</b> Yes, keep those files in place too.</p>
+              <p><b>agent (fixed):</b> I added that case.</p>
+              <div class="field">Reply… <span class="hint">Enter save · Esc leave</span></div>
+            </div>
+            <ul><li><code>review.json</code> holds the threads.</li><li><code>drafts.json</code> holds unsent replies.</li></ul>
+            <p>Update the <mark>review file</mark> in place when a comment changes.</p>
+            <div class="thread selected">
+              <div class="label">c5 · blocking</div>
+              <p><b>agent:</b> A crash during a write could erase every comment.</p>
+              <p><b>you (draft):</b> Write to a temporary file first.<br>Then replace the old file.</p>
+              <div class="field">Reply… <span class="hint">Enter save · Esc leave</span></div>
+            </div>
+            <p>Keep a backup for <mark>seven days</mark>.</p>
+            <div class="thread">
+              <div class="label">c6 · question</div>
+              <p><b>agent:</b> Why seven days?</p>
+              <div class="field">Reply… <span class="hint">Enter save · Esc leave</span></div>
+            </div>
+            <pre><code>[storage]
+backup_days = 7</code></pre>
+            <p>Delete the backup when the retention period ends.</p>
+          </div>
+        </div>
+      </div>
+      <figcaption><span>Press <kbd>Enter</kbd> to save your reply as “you (draft)”. The agent has not seen it yet.</span></figcaption>
+    </figure>
+    <figure aria-labelledby="frame-5">
+      <div class="intro">
+        <div class="frame-title"><span class="num"><b>05</b> / 10</span><h2 id="frame-5">Add a comment</h2></div>
+      </div>
+      <div class="block">
+        <div class="bar">
+          <span><strong>rv_43</strong> · design.md · 3 open · 1 blocking · agent 3/5</span>
+          <span class="tools"><kbd>h</kbd> help</span>
+        </div>
+        <div class="page scrolled" role="region" aria-label="design.md" tabindex="0">
+          <div class="doc">
+            <h3><span>#</span> Storage</h3>
+            <p>Each review has <mark>its own folder</mark> for comments and drafts.</p>
+            <div class="thread compact">c2 · nit · resolved · 2 replies · agent: fixed</div>
+            <p>Keep the <mark>original document</mark> in place, even outside Git.</p>
+            <div class="thread">
+              <div class="label">c4 · question</div>
+              <p><b>agent:</b> Does this include files outside Git?</p>
+              <p><b>you:</b> Yes, keep those files in place too.</p>
+              <p><b>agent (fixed):</b> I added that case.</p>
+              <div class="field">Reply… <span class="hint">Enter save · Esc leave</span></div>
+            </div>
+            <ul><li><code>review.json</code> holds the threads.</li><li><code>drafts.json</code> holds unsent replies.</li></ul>
+            <p>Update the <mark>review file</mark> in place when a comment changes.</p>
+            <div class="thread">
+              <div class="label">c5 · blocking</div>
+              <p><b>agent:</b> A crash during a write could erase every comment.</p>
+              <p><b>you (draft):</b> Write to a temporary file first.<br>Then replace the old file.</p>
+              <div class="field">Reply… <span class="hint">Enter save · Esc leave</span></div>
+            </div>
+            <p>Keep a backup for <mark>seven days</mark>.</p>
+            <div class="thread">
+              <div class="label">c6 · question</div>
+              <p><b>agent:</b> Why seven days?</p>
+              <div class="field">Reply… <span class="hint">Enter save · Esc leave</span></div>
+            </div>
+            <pre><code>[storage]
+backup_days = 7</code></pre>
+            <p>Delete the backup when <mark class="selection">the retention period ends</mark>.</p>
+            <div class="thread selected">
+              <div class="label">c7 · nit · draft<span class="tag">question → <kbd>t</kbd> → nit</span></div>
+              <blockquote>“the retention period ends”</blockquote>
+              <p><b>you (draft):</b> Say “after seven days” instead.</p>
+              <div class="field">Reply… <span class="hint">Enter save · Esc leave</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <figcaption><span>Select a few words with the mouse and press <kbd>c</kbd> to add c7 below the paragraph. Press <kbd>t</kbd> to change the default severity from question to nit.</span></figcaption>
+    </figure>
+    <figure aria-labelledby="frame-6">
+      <div class="intro">
+        <div class="frame-title"><span class="num"><b>06</b> / 10</span><h2 id="frame-6">Collapse the threads</h2></div>
+      </div>
+      <div class="block">
+        <div class="bar">
+          <span><strong>rv_43</strong> · design.md · 3 open · 1 blocking · agent 3/5</span>
+          <span class="tools"><kbd>h</kbd> help</span>
+        </div>
+        <div class="page folded" role="region" aria-label="design.md" tabindex="0">
+          <div class="doc">
+            <h3><span>#</span> Storage</h3>
+            <p>Each review has <mark>its own folder</mark> for comments and drafts.</p>
+            <div class="thread compact">c2 · nit · resolved · 2 replies · agent: fixed</div>
+            <p>Keep the <mark>original document</mark> in place, even outside Git.</p>
+            <div class="thread compact">c4 · question · open · 2 replies · agent: fixed</div>
+            <ul><li><code>review.json</code> holds the threads.</li><li><code>drafts.json</code> holds unsent replies.</li></ul>
+            <p>Update the <mark>review file</mark> in place when a comment changes.</p>
+            <div class="thread compact">c5 · blocking · open · 1 reply · you: draft</div>
+            <p>Keep a backup for <mark>seven days</mark>.</p>
+            <div class="thread compact">c6 · question · open · agent: Why seven days?</div>
+            <pre><code>[storage]
+backup_days = 7</code></pre>
+            <p>Delete the backup when <mark>the retention period ends</mark>.</p>
+            <div class="thread compact selected">c7 · nit · draft · you: Say “after seven days” instead.</div>
+          </div>
+        </div>
+      </div>
+      <figcaption><span>Press <kbd>x</kbd> to collapse c7, then <kbd>X</kbd> to collapse all threads. Each thread now takes one line.</span></figcaption>
+    </figure>
+    <figure aria-labelledby="frame-7">
+      <div class="intro">
+        <div class="frame-title"><span class="num"><b>07</b> / 10</span><h2 id="frame-7">Send Round 2</h2></div>
+      </div>
+      <div class="block">
+        <div class="bar">
+          <span><strong>rv_43</strong> · design.md · 3 open · 1 blocking · agent 3/5</span>
+          <span class="status">Round 2 sent · asking the agent</span>
+          <span class="tools"><kbd>h</kbd> help</span>
+        </div>
+        <div class="page folded" role="region" aria-label="design.md" tabindex="0">
+          <div class="doc">
+            <h3><span>#</span> Storage</h3>
+            <p>Each review has <mark>its own folder</mark> for comments and drafts.</p>
+            <div class="thread compact">c2 · nit · resolved · 2 replies · agent: fixed</div>
+            <p>Keep the <mark>original document</mark> in place, even outside Git.</p>
+            <div class="thread compact">c4 · question · open · 2 replies · agent: fixed</div>
+            <ul><li><code>review.json</code> holds the threads.</li><li><code>drafts.json</code> holds unsent replies.</li></ul>
+            <p>Update the <mark>review file</mark> in place when a comment changes.</p>
+            <div class="thread compact">c5 · blocking · open · 1 reply · you: sent</div>
+            <p>Keep a backup for <mark>seven days</mark>.</p>
+            <div class="thread compact">c6 · question · open · agent: Why seven days?</div>
+            <pre><code>[storage]
+backup_days = 7</code></pre>
+            <p>Delete the backup when <mark>the retention period ends</mark>.</p>
+            <div class="thread compact selected">c7 · nit · sent · you: Say “after seven days” instead.</div>
+          </div>
+        </div>
+      </div>
+      <figcaption><span>Press <kbd>s</kbd> to send both drafts. The header shows that the agent is working on them.</span></figcaption>
+    </figure>
+    <figure aria-labelledby="frame-8">
+      <div class="intro">
+        <div class="frame-title"><span class="num"><b>08</b> / 10</span><h2 id="frame-8">See the live reply</h2></div>
+      </div>
+      <div class="block">
+        <div class="bar">
+          <span><strong>rv_43</strong> · design.md · 3 open · 1 blocking · agent 3/5</span>
+          <span class="tools"><kbd>h</kbd> help</span>
+        </div>
+        <div class="page folded" role="region" aria-label="design.md" tabindex="0">
+          <div class="doc">
+            <h3><span>#</span> Storage</h3>
+            <p>Each review has <mark>its own folder</mark> for comments and drafts.</p>
+            <div class="thread compact">c2 · nit · resolved · 2 replies · agent: fixed</div>
+            <p>Keep the <mark>original document</mark> in place, even outside Git.</p>
+            <div class="thread compact">c4 · question · open · 2 replies · agent: fixed</div>
+            <ul><li><code>review.json</code> holds the threads.</li><li><code>drafts.json</code> holds unsent replies.</li></ul>
+            <p>Write to a temporary file first, then replace the <mark>review file</mark>.</p>
+            <div class="thread selected">
+              <div class="label">c5 · blocking</div>
+              <p><b>agent:</b> A crash during a write could erase every comment.</p>
+              <p><b>you:</b> Write to a temporary file first.<br>Then replace the old file.</p>
+              <p><span class="dot" role="img" aria-label="Unread"></span><b>agent (fixed):</b> I changed the save order in the file.</p>
+              <div class="field">Reply… <span class="hint">Enter save · Esc leave</span></div>
+            </div>
+            <p>Keep a backup for <mark>seven days</mark>.</p>
+            <div class="thread compact">c6 · question · open · agent: Why seven days?</div>
+            <pre><code>[storage]
+backup_days = 7</code></pre>
+            <p>Delete the backup <mark>after seven days</mark>.</p>
+            <div class="thread compact">c7 · nit · resolved · 1 reply · agent: fixed</div>
+          </div>
+        </div>
+      </div>
+      <figcaption><span>The agent edits the paragraph and replies without a reload. The highlight moves with “review file”, and the dot marks the unread reply.</span></figcaption>
+    </figure>
+    <figure aria-labelledby="frame-9">
+      <div class="intro">
+        <div class="frame-title"><span class="num"><b>09</b> / 10</span><h2 id="frame-9">Resolve c5</h2></div>
+      </div>
+      <div class="block">
+        <div class="bar">
+          <span><strong>rv_43</strong> · design.md · 2 open · 0 blocking · agent 3/5</span>
+          <span class="tools"><kbd>h</kbd> help</span>
+        </div>
+        <div class="page folded" role="region" aria-label="design.md" tabindex="0">
+          <div class="doc">
+            <h3><span>#</span> Storage</h3>
+            <p>Each review has <mark>its own folder</mark> for comments and drafts.</p>
+            <div class="thread compact">c2 · nit · resolved · 2 replies · agent: fixed</div>
+            <p>Keep the <mark>original document</mark> in place, even outside Git.</p>
+            <div class="thread compact">c4 · question · open · 2 replies · agent: fixed</div>
+            <ul><li><code>review.json</code> holds the threads.</li><li><code>drafts.json</code> holds unsent replies.</li></ul>
+            <p>Write to a temporary file first, then replace the <mark>review file</mark>.</p>
+            <div class="thread compact selected">c5 · blocking · resolved · 2 replies · agent: fixed</div>
+            <p>Keep a backup for <mark>seven days</mark>.</p>
+            <div class="thread compact">c6 · question · open · agent: Why seven days?</div>
+            <pre><code>[storage]
+backup_days = 7</code></pre>
+            <p>Delete the backup <mark>after seven days</mark>.</p>
+            <div class="thread compact">c7 · nit · resolved · 1 reply · agent: fixed</div>
+          </div>
+        </div>
+      </div>
+      <figcaption><span>Press <kbd>r</kbd> on c5 to resolve it. The card folds into one line, leaving 2 open and 0 blocking.</span></figcaption>
+    </figure>
+    <figure aria-labelledby="frame-10">
+      <div class="intro">
+        <div class="frame-title"><span class="num"><b>10</b> / 10</span><h2 id="frame-10">Open help</h2></div>
+      </div>
+      <div class="block">
+        <div class="bar">
+          <span><strong>rv_43</strong> · design.md · 2 open · 0 blocking · agent 3/5</span>
+          <span class="tools"><kbd>h</kbd> help</span>
+        </div>
+        <div class="page folded" role="region" aria-label="design.md" inert>
+          <div class="doc">
+            <h3><span>#</span> Storage</h3>
+            <p>Each review has <mark>its own folder</mark> for comments and drafts.</p>
+            <div class="thread compact">c2 · nit · resolved · 2 replies · agent: fixed</div>
+            <p>Keep the <mark>original document</mark> in place, even outside Git.</p>
+            <div class="thread compact">c4 · question · open · 2 replies · agent: fixed</div>
+            <ul><li><code>review.json</code> holds the threads.</li><li><code>drafts.json</code> holds unsent replies.</li></ul>
+            <p>Write to a temporary file first, then replace the <mark>review file</mark>.</p>
+            <div class="thread compact selected">c5 · blocking · resolved · 2 replies · agent: fixed</div>
+            <p>Keep a backup for <mark>seven days</mark>.</p>
+            <div class="thread compact">c6 · question · open · agent: Why seven days?</div>
+            <pre><code>[storage]
+backup_days = 7</code></pre>
+            <p>Delete the backup <mark>after seven days</mark>.</p>
+            <div class="thread compact">c7 · nit · resolved · 1 reply · agent: fixed</div>
+          </div>
+        </div>
+        <div class="veil">
+          <aside class="popup" aria-label="Review help">
+            <div class="label"><h3>Review keys</h3><span class="hint">Esc or h closes it.</span></div>
+            <div class="shortcuts">
+              <div><h4 class="group">Move</h4><p><kbd>j/k</kbd> next/prev thread</p><p><kbd>n/N</kbd> next/prev agent thread</p><p><kbd>J/K</kbd> next/prev file</p></div>
+              <div><h4 class="group">Threads</h4><p><kbd>c</kbd> comment</p><p><kbd>Enter</kbd> reply</p><p><kbd>x/X</kbd> collapse one/all</p><p><kbd>t</kbd> severity</p><p><kbd>r/R</kbd> resolve/reopen</p><p><kbd>a</kbd> ask agent</p></div>
+              <div><h4 class="group">Review</h4><p><kbd>s</kbd> send round</p><p><kbd>f</kbd> filter</p><p><kbd>y</kbd> copy thread id</p></div>
+            </div>
+            <p class="tern">Tern shortcuts still work: ⌘P, ⇧⌘F, ⇧⌘⏎</p>
+          </aside>
+        </div>
+      </div>
+      <figcaption><span>Press <kbd>h</kbd> to see the review keys. <kbd>Esc</kbd> or <kbd>h</kbd> closes the popup.</span></figcaption>
+    </figure>
+  </section>
+  <aside class="extra">
+    <h2>Keyboard-precise comments</h2>
+    <p>In Tern’s normal file view, open the same <code>design.md</code>. Select text with <kbd>⇧⌘</kbd> + arrows, or select nothing to use the caret line. Press <kbd>⌥⌘C</kbd> to add a thread under that paragraph in the review block.</p>
+    <div class="diagram">
+      <div class="mini">
+        <div class="bar">File view · design.md</div>
+        <pre class="source"><span class="gutter">01</span># Storage
+<span class="gutter">02</span>
+<span class="gutter">03</span>Keep a backup for <mark class="selection">seven days</mark>.</pre>
+      </div>
+      <div class="bridge"><kbd>⌥⌘C</kbd><svg viewBox="0 0 80 14" aria-hidden="true"><path d="M1 7h77m-6-6 6 6-6 6" stroke="currentColor" stroke-width="1.5" fill="none"/></svg></div>
+      <div class="mini">
+        <div class="bar">Review block · design.md</div>
+        <div class="mini-body">
+          <p>Keep a backup for <mark>seven days</mark>.</p>
+          <div class="thread selected"><div class="label">c8 · question · draft</div><b>you:</b> Can I change this?</div>
+        </div>
+      </div>
+    </div>
+  </aside>
+  <h2 id="keys">Review keys</h2>
+  <div class="keys">
+    <table aria-labelledby="keys">
+      <tbody>
+        <tr><th scope="row" class="group">Move</th><td><span><kbd>j/k</kbd> next/prev thread</span><span><kbd>n/N</kbd> next/prev agent thread</span><span><kbd>J/K</kbd> next/prev file</span></td></tr>
+        <tr><th scope="row" class="group">Threads</th><td><span><kbd>c</kbd> comment</span><span><kbd>Enter</kbd> reply</span><span><kbd>x/X</kbd> collapse one/all</span><span><kbd>t</kbd> severity</span><span><kbd>r/R</kbd> resolve/reopen</span><span><kbd>a</kbd> ask agent</span></td></tr>
+        <tr><th scope="row" class="group">Review</th><td><span><kbd>s</kbd> send round</span><span><kbd>f</kbd> filter</span><span><kbd>y</kbd> copy thread id</span></td></tr>
+      </tbody>
+      <tfoot><tr><td colspan="2"><p class="tern">Tern shortcuts still work: ⌘P, ⇧⌘F, ⇧⌘⏎</p></td></tr></tfoot>
+    </table>
+  </div>
+</main>
+<script type="module">
+  import * as THREE from 'three';
+
+  const frames = [...document.querySelectorAll('section > figure')];
+  const player = document.querySelector('#player');
+  const canvas = player.querySelector('canvas');
+  const nav = document.querySelector('nav');
+  const prev = document.querySelector('#prev');
+  const next = document.querySelector('#next');
+  const autoplay = document.querySelector('#autoplay');
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  const theme = getComputedStyle(document.documentElement);
+  const accent = theme.getPropertyValue('--accent');
+  const panel = theme.getPropertyValue('--panel');
+  const mix = THREE.MathUtils.lerp;
+  const ease = t => t * t * (3 - 2 * t);
+
+  function surface(width, height, ratio) {
+    const image = document.createElement('canvas');
+    image.width = Math.ceil(width * ratio);
+    image.height = Math.ceil(height * ratio);
+    const ctx = image.getContext('2d');
+    ctx.scale(ratio, ratio);
+    return ctx;
+  }
+
+  // Use the static frames for both wording and layout, including wrapped lines.
+  function paint(ctx, element, origin) {
+    const style = getComputedStyle(element);
+    const { left, top, width, height } = element.getBoundingClientRect();
+    const x = left - origin.left, y = top - origin.top;
+    const border = parseFloat(style.borderTopWidth);
+    ctx.beginPath();
+    ctx.roundRect(x, y, width, height, parseFloat(style.borderRadius));
+    ctx.fillStyle = style.backgroundColor;
+    ctx.fill();
+    if (border) {
+      ctx.strokeStyle = style.borderTopColor;
+      ctx.lineWidth = border;
+      ctx.stroke();
+    } else if (element.matches('blockquote, .caret')) {
+      ctx.fillStyle = accent;
+      ctx.fillRect(x, y, 2, height);
+    }
+    if (element.matches('.selection')) {
+      ctx.strokeStyle = accent;
+      ctx.stroke();
+    }
+    if (element.matches('.thread')) {
+      ctx.strokeStyle = '#647180';
+      ctx.beginPath();
+      ctx.moveTo(x - 13, y - 3);
+      ctx.arcTo(x - 13, y + 14, x - 3, y + 14, 5);
+      ctx.lineTo(x - 3, y + 14);
+      ctx.stroke();
+    }
+    if (element.matches('li')) {
+      ctx.fillStyle = accent;
+      ctx.beginPath();
+      ctx.arc(x - 12, y + 12, 2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    for (const node of element.childNodes) {
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        paint(ctx, node, origin);
+      } else if (node.nodeType === Node.TEXT_NODE && node.data.trim()) {
+        ctx.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+        ctx.fillStyle = style.color;
+        ctx.textBaseline = 'middle';
+        const range = document.createRange();
+        for (const word of node.data.matchAll(/\S+/g)) {
+          range.setStart(node, word.index);
+          range.setEnd(node, word.index + word[0].length);
+          const rect = range.getBoundingClientRect();
+          const text = style.textTransform === 'uppercase' ? word[0].toUpperCase() : word[0];
+          ctx.fillText(text, rect.left - origin.left, rect.top - origin.top + rect.height / 2);
+        }
+      }
+    }
+  }
+
+  function snapshot(frame, height, ratio) {
+    const page = frame.querySelector('.page');
+    const bar = frame.querySelector('.bar');
+    const origin = bar.getBoundingClientRect();
+    const doc = page.querySelector('.doc');
+    const sheet = surface(origin.width, origin.height + doc.offsetHeight, ratio);
+    paint(sheet, bar, origin);
+    paint(sheet, doc, origin);
+    const selected = doc.querySelector('.selected');
+    const focus = selected.getBoundingClientRect().top - origin.bottom;
+    const scroll = page.matches('.scrolled') ? Math.max(0, Math.min(doc.offsetHeight - height, focus - 48)) : 0;
+    function box(element) {
+      const rect = element.getBoundingClientRect();
+      return { x: rect.left - origin.left, y: rect.top - origin.top,
+        w: rect.width, h: rect.height, top: rect.top - origin.top - origin.height - scroll };
+    }
+    const popup = frame.querySelector('.popup');
+    const dot = frame.querySelector('.dot');
+    const result = {
+      sheet: sheet.canvas, bar: origin.height, rows: [...doc.children].map(box),
+      selected: box(selected)
+    };
+    if (popup) {
+      const rect = popup.getBoundingClientRect();
+      const help = surface(rect.width, rect.height, ratio);
+      paint(help, popup, rect);
+      result.help = help.canvas;
+    }
+    if (dot) {
+      result.reply = box(dot.parentElement);
+      result.dot = box(dot);
+    }
+    return result;
+  }
+
+  function start(renderer) {
+    const scene = new THREE.Scene();
+    const camera = new THREE.OrthographicCamera(-.5, .5, .5, -.5, .1, 10);
+    camera.position.z = 1;
+    const geometry = new THREE.PlaneGeometry();
+    renderer.setClearColor(panel.trim());
+    const step = .016;
+    const glow = surface(20, 20, 2);
+    glow.fillStyle = accent;
+    glow.beginPath();
+    glow.arc(10, 10, 9, 0, 2 * Math.PI);
+    glow.fill();
+    const dotMap = new THREE.CanvasTexture(glow.canvas);
+    dotMap.colorSpace = THREE.SRGBColorSpace;
+    const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: dotMap, depthTest: false }));
+    halo.renderOrder = 2;
+    scene.add(halo);
+    let width, height, header, ratio, active, previous, animation, timer;
+    let current = 0;
+
+    function layer(index) {
+      const ctx = surface(width, header + height, ratio);
+      const map = new THREE.CanvasTexture(ctx.canvas);
+      map.colorSpace = THREE.SRGBColorSpace;
+      map.generateMipmaps = false;
+      map.minFilter = THREE.LinearFilter;
+      const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({
+        map, transparent: true, depthWrite: false
+      }));
+      mesh.position.x = index * step;
+      scene.add(mesh);
+      return { ctx, mesh, ...snapshot(frames[index], height, ratio) };
+    }
+
+    function remove(layer) {
+      if (!layer) return;
+      scene.remove(layer.mesh);
+      layer.mesh.material.map.dispose();
+      layer.mesh.material.dispose();
+    }
+
+    function draw(layer, other, t) {
+      const { ctx, sheet, bar, rows, selected, help, reply } = layer;
+      ctx.fillStyle = panel;
+      ctx.fillRect(0, 0, width, height + header);
+      ctx.save();
+      ctx.translate(0, header);
+      ctx.beginPath();
+      ctx.rect(0, 0, width, height);
+      ctx.clip();
+      // Corresponding document rows share a position as their cards fold or open.
+      rows.forEach((row, i) => {
+        const old = other.rows[i];
+        const top = old ? mix(old.top, row.top, t) : row.top;
+        const h = mix(old?.h ?? 0, row.h, t);
+        if (h <= 0 || top > height || top + h < 0) return;
+        const pad = 3;
+        ctx.drawImage(sheet, 0, (row.y - pad) * ratio, width * ratio, (row.h + pad * 2) * ratio,
+          0, top - pad, width, h + pad * 2);
+        if (reply && row.y === selected.y) {
+          ctx.fillStyle = '#222b36';
+          ctx.globalAlpha = 1 - ease(Math.max(0, (t - .45) / .55));
+          const scale = (h + pad * 2) / (row.h + pad * 2);
+          ctx.fillRect(reply.x, top - pad + (reply.y - row.y + pad) * scale, reply.w, reply.h * scale);
+          ctx.globalAlpha = 1;
+        }
+      });
+      const from = other.selected;
+      ctx.beginPath();
+      ctx.roundRect(selected.x, mix(from.top, selected.top, t), selected.w, mix(from.h, selected.h, t), 8);
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = accent;
+      ctx.stroke();
+      ctx.restore();
+      ctx.fillStyle = theme.getPropertyValue('--bar');
+      ctx.fillRect(0, 0, width, header);
+      ctx.drawImage(sheet, 0, 0, width * ratio, bar * ratio, 0, (header - bar) / 2, width, bar);
+      if (help) {
+        ctx.fillStyle = '#06090dbd';
+        ctx.fillRect(0, 0, width, height + header);
+        const scale = mix(.9, 1, t) / ratio;
+        const w = help.width * scale, h = help.height * scale;
+        ctx.drawImage(help, (width - w) / 2, (height + header - h) / 2, w, h);
+      }
+      layer.mesh.material.map.needsUpdate = true;
+    }
+
+    function finish() {
+      cancelAnimationFrame(animation);
+      halo.visible = false;
+      remove(previous);
+      previous = null;
+    }
+
+    function show(index) {
+      if (index < 0 || index >= frames.length) return;
+      finish();
+      previous = active;
+      active = layer(index);
+      const x = active.mesh.position.x - Math.sign(index - current) * step;
+      current = index;
+      const frame = frames[index];
+      player.querySelector('.num').innerHTML = frame.querySelector('.num').innerHTML;
+      player.querySelector('h2').textContent = frame.querySelector('h2').textContent;
+      player.querySelector('figcaption').innerHTML = frame.querySelector('figcaption').innerHTML;
+      canvas.setAttribute('aria-label', frame.querySelector('h2').textContent);
+      prev.disabled = index === 0;
+      next.disabled = index === frames.length - 1;
+      const start = performance.now();
+      const duration = previous && !reduced.matches ? 650 : 0;
+      active.mesh.renderOrder = 1;
+      if (previous) {
+        previous.mesh.position.x = x;
+        previous.mesh.renderOrder = 0;
+        previous.mesh.material.opacity = 1;
+      }
+      function tick(now) {
+        const t = duration ? ease(THREE.MathUtils.clamp((now - start) / duration, 0, 1)) : 1;
+        camera.position.x = mix(x, active.mesh.position.x, t);
+        active.mesh.material.opacity = t;
+        if (t < 1) draw(previous, active, 1 - t);
+        else finish();
+        draw(active, previous ?? active, t);
+        renderer.render(scene, camera);
+        if (t < 1) animation = requestAnimationFrame(tick);
+        else if (active.dot && !reduced.matches) animation = requestAnimationFrame(pulse);
+      }
+      tick(start);
+    }
+
+    function pulse(now) {
+      const { dot } = active;
+      const size = 15 + 3 * Math.sin(now / 340);
+      halo.visible = true;
+      halo.position.set(camera.position.x + (dot.x + dot.w / 2) / width - .5,
+        .5 - (header + dot.top + dot.h / 2) / (header + height), .1);
+      halo.scale.set(size / width, size / (header + height), 1);
+      halo.material.opacity = .25 - .1 * Math.sin(now / 340);
+      renderer.render(scene, camera);
+      animation = requestAnimationFrame(pulse);
+    }
+
+    function resize() {
+      const page = frames[0].querySelector('.page');
+      width = page.clientWidth;
+      header = Math.max(...frames.map(f => f.querySelector('.bar').offsetHeight));
+      height = Math.max(parseFloat(getComputedStyle(page).getPropertyValue('--viewport')),
+        ...frames.filter(f => f.querySelector('.compact.selected')).map(f => f.querySelector('.doc').offsetHeight));
+      ratio = Math.min(3, Math.max(2, Math.ceil(window.devicePixelRatio)));
+      renderer.setPixelRatio(ratio);
+      renderer.setSize(width, height + header, false);
+      remove(active);
+      active = null;
+      show(current);
+    }
+
+    function play(on) {
+      clearInterval(timer);
+      autoplay.setAttribute('aria-pressed', String(on));
+      if (on) timer = setInterval(() => show((current + 1) % frames.length), 6000);
+    }
+    function move(by) {
+      play(false);
+      show(current + by);
+    }
+    prev.onclick = () => move(-1);
+    next.onclick = () => move(1);
+    autoplay.onclick = () => play(autoplay.getAttribute('aria-pressed') !== 'true');
+    document.addEventListener('keydown', event => {
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (event.key === 'ArrowLeft') move(-1);
+      else if (event.key === 'ArrowRight') move(1);
+      else return;
+      event.preventDefault();
+    });
+    window.addEventListener('resize', resize);
+    reduced.addEventListener('change', resize);
+    resize();
+    player.hidden = nav.hidden = false;
+  }
+
+  const context = canvas.getContext('webgl2');
+  if (context) start(new THREE.WebGLRenderer({ canvas, context }));
+</script>
+</body>
+</html>

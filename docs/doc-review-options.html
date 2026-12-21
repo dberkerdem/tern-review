@@ -1,0 +1,322 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Two ways to review Markdown in Tern</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --paper: #f7f8fa;
+      --surface: #fff;
+      --ink: #182237;
+      --muted: #536074;
+      --line: #d8dee7;
+      --a: #5441b7;
+      --a-bg: #eae6ff;
+      --b: #006c61;
+      --b-bg: #d8f3ec;
+      --mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --paper: #101218;
+        --surface: #191d26;
+        --ink: #f0f2f8;
+        --muted: #afb9cb;
+        --line: #353c49;
+        --a: #c3b5ff;
+        --a-bg: #342c56;
+        --b: #83e4ce;
+        --b-bg: #163c39;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; background: var(--paper); color: var(--ink);
+      font: 16px/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    }
+    main { width: min(1060px, 92%); margin: auto; padding-bottom: 56px; }
+    h1, h2, h3, p, ol, figure { margin: 0; }
+    h1, h2 { line-height: 1.16; letter-spacing: -.035em; }
+    h1 { font-size: clamp(32px, 4vw, 46px); margin: 30px 0 10px; }
+    h2 { font-size: clamp(22px, 2.5vw, 28px); }
+    p { color: var(--muted); }
+    code, kbd, .label, .letter, .mode { font-family: var(--mono); }
+    kbd {
+      display: inline-block; white-space: nowrap; padding: 0 5px; border: 1px solid var(--line);
+      border-bottom-width: 2px; border-radius: 5px; font-size: .9em; color: var(--ink); background: var(--surface);
+    }
+    svg { width: 1.2em; height: 1.2em; flex: none; vertical-align: middle; fill: none;
+      stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+    .row, .bar, .label, .mode, .entry, .store { display: flex; align-items: center; gap: 10px; }
+    .bar { justify-content: space-between; padding: 21px 0; border-bottom: 1px solid var(--line); }
+    .label, .mode { font-size: 13px; font-weight: 600; }
+    .label { letter-spacing: .09em; text-transform: uppercase; }
+    .label svg { width: 26px; height: 26px; color: var(--a); }
+    nav { display: flex; gap: 23px; }
+    a { font-size: 14px; font-weight: 600; color: var(--muted); text-decoration: none; }
+    a:hover, a:focus-visible { color: var(--a); text-decoration: underline; }
+    header > p { font-size: 18px; }
+    section { margin-top: 42px; scroll-margin-top: 24px; }
+    .a { --accent: var(--a); --tint: var(--a-bg); }
+    .b { --accent: var(--b); --tint: var(--b-bg); }
+    .letter, li::before {
+      display: grid; place-items: center; flex: none; background: var(--tint); color: var(--accent);
+      font-weight: 700; width: 36px; height: 36px; border-radius: 9px; font-size: 20px;
+    }
+    .mode { margin-left: auto; color: var(--muted); gap: 6px; }
+    .intro { margin: 10px 0 17px; }
+    .screen {
+      --ink: #edf1fa; --muted: #aeb8cc; --surface: #262d3b; --line: #424b5f;
+      background: #0e1118; color: var(--ink); border: 1px solid #353c4e; border-radius: 15px;
+      padding: 8px; box-shadow: 0 8px 24px #06132814, 0 2px 4px #06132812;
+      font: 14px/1.5 var(--mono);
+    }
+    .pane { background: #171b25; border: 1px solid #363d4c; border-radius: 9px; min-width: 0; }
+    .toolbar, .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; font-size: 13px; }
+    .toolbar {
+      background: #202532; padding: 11px 17px; border-bottom: 1px solid #363d4c;
+      border-radius: 8px 8px 0 0; justify-content: space-between;
+    }
+    .toolbar svg { color: #b9adff; margin-right: 5px; }
+    .toolbar .actions, .secondary { color: var(--muted); }
+    .screen kbd { font-size: 12px; line-height: 19px; }
+    .page { padding: 24px 32px 30px; }
+    .doc { display: grid; gap: 20px; font: 17px/1.6 -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
+    .doc p { color: #e1e6f1; }
+    .heading { font-size: 28px; line-height: 1.25; font-weight: 680; letter-spacing: -.025em; }
+    .hash { color: #8e99b2; font-family: var(--mono); }
+    .review { display: grid; grid-template-columns: 1fr 32%; gap: 32px; align-items: center; }
+    .blocking { --highlight: #512b37; --text: #ff9da7; }
+    .question { --highlight: #4b3923; --text: #ffd084; }
+    .nit { --highlight: #343c4b; --text: #ced5e1; }
+    .red { color: #ff9da7; }
+    mark { background: var(--highlight); color: inherit; padding: 3px 2px; border-bottom: 2px solid var(--text); }
+    .badge {
+      display: inline-block; vertical-align: middle; margin-left: 8px; padding: 2px 7px; border-radius: 5px;
+      color: var(--text); background: var(--highlight); font: 12px/1.5 var(--mono); white-space: nowrap;
+    }
+    .selected { background: #494080; padding: 3px 0; color: white; position: relative; white-space: nowrap; }
+    .pointer { position: absolute; width: 20px; height: 24px; bottom: -17px; right: -9px; fill: white; stroke: #101421; }
+    .bubble {
+      display: inline-flex; align-items: center; gap: 6px; margin-left: 15px; padding: 5px 10px;
+      background: #c6bbff; color: #20194b; font: 600 13px/1.4 var(--mono); border-radius: 7px;
+    }
+    .thread {
+      position: relative; padding: 15px 17px; background: #232937; border: 1px solid #535d73;
+      box-shadow: 0 6px 16px #0003; border-radius: 10px;
+    }
+    .thread::before {
+      content: ''; position: absolute; left: -7px; top: 32px; width: 12px; height: 12px;
+      transform: rotate(45deg); background: inherit; border: solid #535d73; border-width: 0 0 1px 1px;
+    }
+    .thread .badge { margin: 0; }
+    .thread p, .item p { font: 15px/1.45 -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; color: var(--ink); }
+    .thread b { display: block; margin: 11px 0 2px; font-size: 12px; color: #bdb2ff; }
+    .thread .you { color: #82e2cf; }
+    .thread .actions { padding-top: 12px; margin-top: 14px; border-top: 1px solid var(--line); }
+    .split { display: grid; grid-template-columns: 1fr 33%; gap: 8px; }
+    .editor { border-color: #53968e; }
+    .editor .toolbar svg { color: #83e4ce; }
+    .editor .doc { counter-reset: line -1; padding-left: 0; }
+    .editor .doc > * { display: grid; grid-template-columns: 60px 1fr; align-items: center; counter-increment: line 2; }
+    .editor .doc > *::before { content: counter(line); font: 13px var(--mono); color: #8996ae; text-align: center; }
+    .caret { display: inline-block; height: 1.2em; margin-left: 1px; vertical-align: text-bottom;
+      border-left: 2px solid #80f4d7; animation: blink 1.2s steps(1) infinite; }
+    @keyframes blink { 70% { opacity: 0; } }
+    @media (prefers-reduced-motion: reduce) { .caret { animation: none; } }
+    .item { margin: 10px; padding: 10px 12px; background: #202532; border-radius: 7px; }
+    .item strong { display: block; color: var(--text); font-size: 13px; margin-bottom: 4px; }
+    .item:first-of-type { box-shadow: inset 3px 0 #ff9da7; }
+    figcaption { font-size: 15px; color: var(--muted); margin-top: 13px; }
+    h3 { font-size: 17px; margin: 22px 0 12px; }
+    ol { list-style: none; display: grid; grid-template-columns: repeat(4, 1fr); gap: 36px; padding: 0; }
+    li { position: relative; counter-increment: step; font-size: 15px; }
+    li::before { content: counter(step); display: inline-grid; width: 24px; height: 24px; font: 600 14px var(--mono); border-radius: 50%; margin-right: 7px; }
+    li p { margin-top: 6px; }
+    li:not(:last-child)::after { content: '→'; position: absolute; right: -24px; top: -7px; color: var(--accent); font-size: 24px; }
+    section + section { border-top: 1px solid var(--line); padding-top: 34px; }
+    table { margin-top: 19px; width: 100%; border-collapse: separate; border-spacing: 0; background: var(--surface);
+      border: 1px solid var(--line); border-radius: 12px; font-size: 15px; text-align: left; }
+    td, th { padding: 13px 18px; width: 31%; }
+    th:first-child { width: 38%; }
+    thead th { font-size: 16px; }
+    thead .a, thead .b { color: var(--accent); }
+    tbody th { font-weight: 550; }
+    tbody th, td { border-top: 1px solid var(--line); }
+    .both { display: grid; grid-template-columns: 1fr 1fr; align-items: center; gap: 40px; }
+    .both p { margin-top: 10px; }
+    .diagram { display: grid; grid-template-columns: 1fr 16% 1.2fr; align-items: center; gap: 12px 0; }
+    .entry, .store { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 11px 13px; font-size: 14px; }
+    .entry .letter { width: 26px; height: 26px; font-size: 15px; }
+    .diagram > svg { width: 100%; height: 70px; grid-column: 2; grid-row: 1 / 3; color: var(--muted); }
+    .store { grid-column: 3; grid-row: 1 / 3; padding: 16px; }
+    .store svg { width: 27px; height: 27px; color: var(--muted); }
+    .store code { display: block; margin-top: 4px; color: var(--muted); font-size: 13px; }
+    @media (max-width: 920px) {
+      .page { padding: 22px 18px; }
+      .review { grid-template-columns: 1fr 36%; gap: 18px; }
+      .split { grid-template-columns: 1fr 38%; }
+      .both { grid-template-columns: 1fr; gap: 20px; }
+      .diagram { max-width: 530px; }
+      .doc { font-size: 16px; }
+      ol { gap: 28px; }
+    }
+    @media (max-width: 740px) {
+      .bar, .row { flex-wrap: wrap; }
+      nav { gap: 15px; }
+      .mode { display: none; }
+      .row h2 { flex: 1; }
+      .review { grid-template-columns: 1fr; }
+      .thread::before { top: -7px; left: 30px; transform: rotate(135deg); }
+      .split { grid-template-columns: 56% 1fr; }
+      .editor .doc > * { grid-template-columns: 30px 1fr; }
+      .split .toolbar, .item { padding: 8px; }
+      .item { margin: 5px; }
+      .item strong, .split .toolbar { font-size: 12px; }
+      .item p, .split .doc { font-size: 14px; }
+      .heading { font-size: 22px; }
+      .screen { padding: 5px; gap: 5px; }
+      ol { grid-template-columns: 1fr; gap: 26px; }
+      li:not(:last-child)::after { content: '↓'; top: auto; right: auto; left: 5px; bottom: -27px; font-size: 20px; }
+      td, th { padding: 10px 7px; overflow-wrap: anywhere; }
+      table, thead th { font-size: 14px; }
+      .entry, .store { padding: 9px 6px; gap: 6px; font-size: 13px; }
+      .store svg { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div class="bar">
+        <div class="label">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="18" rx="4"/><path d="M2 8h20M6 13l2 2-2 2m6 0h5"/></svg>
+          Tern / Document review
+        </div>
+        <nav aria-label="On this page"><a href="#a">Option A</a><a href="#b">Option B</a><a href="#compare">Compare</a><a href="#both">Both</a></nav>
+      </div>
+      <h1>Two ways to review Markdown</h1>
+      <p>Choose A to see comments in the text. Choose B to select text with the keyboard.</p>
+    </header>
+
+    <section class="a" id="a">
+      <div class="row">
+        <span class="letter">A</span><h2>Our review block</h2>
+        <span class="mode"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></svg>Read-only</span>
+      </div>
+      <p class="intro">Our plugin shows the formatted file in one pane. You can’t change the file by accident.</p>
+      <figure>
+        <div class="screen">
+          <div class="pane">
+            <div class="toolbar">
+              <span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14v14H9l-4 4zM9 8h6m-6 4h4"/></svg>rv_43 · design.md · agent 2/5 · <span class="red">1 blocking</span></span>
+              <span class="actions"><span><kbd>n</kbd> Next agent thread</span><span><kbd>N</kbd> Previous</span></span>
+            </div>
+            <div class="review page">
+              <div class="doc">
+                <div class="heading"><span class="hash">#</span> Storage</div>
+                <p class="blocking">We <mark>delete old files</mark> before each backup. <span class="badge">c2 · blocking</span></p>
+                <p class="question">We save a copy <mark>every night</mark>. <span class="badge">c4 · question</span></p>
+                <p class="nit">The copy goes in the <mark>archive folder</mark>. <span class="badge">c5 · nit</span></p>
+                <p>We keep backups for <span class="selected">30 days<svg class="pointer" viewBox="0 0 20 24" aria-hidden="true"><path d="M2 2l15 12-7 1-4 6z"/></svg></span>.
+                  <span class="bubble"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 4V6a2 2 0 0 1 2-2Z"/><path d="M8 9h8m-8 4h5"/></svg>Comment</span>
+                </p>
+              </div>
+              <div class="thread blocking">
+                <span class="badge">c2 · blocking</span>
+                <b>Agent</b><p>What if the new backup fails?</p>
+                <b class="you">You</b><p>Keep the old files until it works.</p>
+                <div class="actions"><span><kbd>r</kbd> Resolve</span><span><kbd>a</kbd> Ask agent</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <figcaption>Click a highlight to open its thread. Red means blocking, amber means question, and gray means nit.</figcaption>
+      </figure>
+      <h3>How I comment</h3>
+      <ol>
+        <li><strong>Drag the mouse</strong><p>Select a few words, a sentence or several lines.</p></li>
+        <li><strong>Open a comment</strong><p>Click the Comment bubble or press <kbd>c</kbd>.</p></li>
+        <li><strong>Write and save</strong><p>“Can we keep them longer?”</p></li>
+        <li><strong>See the thread</strong><p>It saves exactly “30 days” and marks those words.</p></li>
+      </ol>
+      <p class="intro">Mouse only. There is no caret, so <kbd>Shift + Cmd + Arrow</kbd> won’t select text. You must select something to comment.</p>
+    </section>
+
+    <section class="b" id="b">
+      <div class="row">
+        <span class="letter">B</span><h2>Tern’s file block + our side panel</h2>
+        <span class="mode"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16L17 3l4 4L8 20l-5 1zM14 6l4 4"/></svg>Editable</span>
+      </div>
+      <p class="intro">Tern’s editor shows the formatted file on the left. Our panel lists threads on the right. You can change the file by accident.</p>
+      <figure>
+        <div class="screen split">
+          <div class="pane editor">
+            <div class="toolbar">
+              <span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h9l5 5v13H5zM14 3v6h5M9 13h6m-6 4h4"/></svg>design.md</span>
+              <span class="secondary">Markdown · Line 9</span>
+            </div>
+            <div class="doc page">
+              <div class="heading"><span><span class="hash">#</span> Storage</span></div>
+              <p>We delete old files before each backup.</p>
+              <p>We save a copy every night.</p>
+              <p>The copy goes in the archive folder.</p>
+              <p><span>We keep backups for 30 days.<span class="caret"></span></span></p>
+            </div>
+          </div>
+          <div class="pane">
+            <div class="toolbar"><strong>Threads</strong><span class="secondary">rv_43</span></div>
+            <article class="item blocking"><strong>c2 · blocking · line 3</strong><p>What if the new backup fails?</p></article>
+            <article class="item question"><strong>c4 · question · line 5</strong><p>What time does the backup start?</p></article>
+            <article class="item nit"><strong>c5 · nit · line 7</strong><p>Use the full folder name.</p></article>
+          </div>
+        </div>
+        <figcaption>Click a thread to jump to its line. Only the panel shows threads. We don’t know if Tern can show highlights in the editor.</figcaption>
+      </figure>
+      <h3>How I comment</h3>
+      <ol>
+        <li><strong>Move the caret</strong><p>Put the blinking bar on the line you want.</p></li>
+        <li><strong>Select or skip</strong><p>Use <kbd>Shift + Cmd + Arrow</kbd> or the mouse. Or select nothing.</p></li>
+        <li><strong>Write and save</strong><p>Press <kbd>Opt + Cmd + C</kbd>. Write your comment and save it.</p></li>
+        <li><strong>Check the panel</strong><p>The new thread saves the exact selection. With no selection, it saves the caret’s line.</p></li>
+      </ol>
+    </section>
+
+    <section id="compare">
+      <h2>Compare</h2>
+      <table aria-label="Review options">
+        <thead><tr><th scope="col">Can I…</th><th scope="col" class="a">A · Review block</th><th scope="col" class="b">B · File + panel</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Select with the keyboard?</th><td>No</td><td>Yes</td></tr>
+          <tr><th scope="row">Comment with nothing selected?</th><td>No</td><td>Yes, on the caret’s line</td></tr>
+          <tr><th scope="row">See agent highlights in the text?</th><td>Yes, colored by severity</td><td>No, only in the side panel</td></tr>
+          <tr><th scope="row">Edit the file by accident?</th><td>No</td><td>Yes</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section class="both" id="both">
+      <div>
+        <h2>Both</h2>
+        <p>Use A to read the agent’s highlights. Press <kbd>n</kbd> for the next one or <kbd>N</kbd> to go back. For keyboard selection, use B and press <kbd>Opt + Cmd + C</kbd> to comment.</p>
+        <p>Both save to the same threads in one database. The review ID is <code>rv_43</code>.</p>
+      </div>
+      <div class="diagram" role="img" aria-label="A and B both write to the same threads in review rv_43.">
+        <div class="entry a"><span class="letter">A</span>Review block</div>
+        <div class="entry b"><span class="letter">B</span>File + panel</div>
+        <svg viewBox="0 0 80 70" preserveAspectRatio="none" aria-hidden="true"><path d="M0 4h15q15 0 15 15t15 16h30M0 66h15q15 0 15-15t15-16M68 28l8 7-8 7"/></svg>
+        <div class="store">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5M3 12a9 3 0 0 0 18 0"/></svg>
+          <div><strong>Same threads</strong><code>rv_43 · c1, c2, …</code></div>
+        </div>
+      </div>
+      <div style="grid-column: 1 / -1">
+        <p>Each comment starts a thread. Choose a severity: <strong>question</strong> (default), <strong>nit</strong> (small issue) or <strong>blocking</strong> (must fix).</p>
+        <p>The agent can start threads before you read. It appears as the author. Later, it can reply in the same thread: <strong>fixed</strong>, <strong>pushback</strong> (it disagrees) or <strong>question</strong>.</p>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
