@@ -562,6 +562,33 @@ do
 	eq(paired[11], nil, "pure add skipped")
 end
 
+-- symbol_col: selected word, keyword skipping, UTF-8 scalar columns, fallback
+do
+	local c1, w1 = model.symbol_col("local function render_row(idx)", nil)
+	eq(c1, 16, "skips leading keywords")
+	eq(w1, "render_row", "picks first non-keyword identifier")
+
+	local c2, w2 = model.symbol_col("local function render_row(idx)", "idx")
+	eq(c2, 27, "prefers selected symbol column")
+	eq(w2, "idx", "returns selected symbol")
+
+	local c3, w3 = model.symbol_col("  -- ✓ foo_bar()", nil)
+	eq(c3, 8, "counts Unicode scalars, not UTF-8 bytes")
+	eq(w3, "foo_bar", "finds identifier after UTF-8 text")
+
+	local c3b, w3b = model.symbol_col("  -- café: foo_bar()", "foo_bar")
+	eq(c3b, 12, "counts Unicode scalars for selected symbol")
+	eq(w3b, "foo_bar", "returns selected symbol after UTF-8 text")
+
+	local c4, w4 = model.symbol_col("   return true", nil)
+	eq(c4, 4, "falls back to first keyword when line has only keywords")
+	eq(w4, "return", "returns fallback keyword")
+
+	local c5, w5 = model.symbol_col("   ---", nil)
+	eq(c5, 1, "falls back to col 1 when line has no identifier")
+	eq(w5, "", "returns empty symbol when none")
+end
+
 if failures > 0 then
 	error(string.format("%d failure(s)", failures))
 end

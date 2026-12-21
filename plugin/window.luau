@@ -551,6 +551,217 @@ tern.command({
 	end,
 })
 
+-- ---------- block-scoped commands (#259) ----------
+
+local function block_cmd(block: string, id: string, title: string, keys: { string }, cmd: string, icon: string?)
+	tern.command({
+		id = id,
+		title = title,
+		block = block,
+		keys = keys,
+		icon = icon,
+		run = function(cx)
+			local pane = cx.session:focused()
+			if pane then
+				send(cx, { op = "cmd", pane = pane, cmd = cmd })
+			end
+		end,
+	})
+end
+
+local SHARED_CMDS: { { id: string, title: string, keys: { string }, cmd: string, icon: string? } } = {
+	{ id = "next-thread", title = "Review: next unread or agent thread", keys = { "n" }, cmd = "next_thread" },
+	{ id = "prev-thread", title = "Review: previous unread or agent thread", keys = { "shift+n" }, cmd = "prev_thread" },
+	{ id = "next-file", title = "Review: next file", keys = { "shift+j" }, cmd = "next_file" },
+	{ id = "prev-file", title = "Review: previous file", keys = { "shift+k" }, cmd = "prev_file" },
+	{ id = "next-unviewed", title = "Review: next unviewed file", keys = { "u" }, cmd = "next_unviewed" },
+	{ id = "toggle-thread", title = "Review: toggle thread", keys = { "x" }, cmd = "toggle_thread" },
+	{ id = "toggle-all-threads", title = "Review: collapse or expand all threads", keys = { "shift+x" }, cmd = "toggle_all_threads" },
+	{ id = "cycle-filter", title = "Review: cycle thread filter", keys = { "f" }, cmd = "cycle_filter" },
+	{ id = "toggle-sidebar", title = "Review: toggle sidebar", keys = { "b" }, cmd = "toggle_sidebar" },
+	{ id = "help", title = "Review: keyboard shortcuts", keys = { "h", "?" }, cmd = "help", icon = "help" },
+	{ id = "copy-thread-ref", title = "Review: copy selected thread reference", keys = { "y" }, cmd = "copy_ref", icon = "copy" },
+	{ id = "open-editor", title = "Review: open in editor", keys = { "o" }, cmd = "open_editor", icon = "open" },
+	{ id = "comment-selection", title = "Review: comment on selection", keys = { "c" }, cmd = "comment", icon = "message" },
+	{ id = "comment-file", title = "Review: comment on file", keys = { "shift+c" }, cmd = "file_comment", icon = "message" },
+	{ id = "delete-draft", title = "Review: delete selected draft", keys = { "d" }, cmd = "delete_draft" },
+	{ id = "cycle-severity", title = "Review: cycle thread severity", keys = { "t" }, cmd = "cycle_severity" },
+	{ id = "resolve-thread", title = "Review: resolve thread", keys = { "r" }, cmd = "resolve", icon = "check" },
+	{ id = "reopen-thread", title = "Review: reopen thread", keys = { "shift+r" }, cmd = "reopen" },
+	{ id = "ask-thread", title = "Review: ask agent about thread", keys = { "a" }, cmd = "ask_thread", icon = "send" },
+	{ id = "send-round", title = "Review: send round to agent", keys = { "s" }, cmd = "send_round", icon = "send" },
+	{ id = "mark-viewed", title = "Review: mark file viewed", keys = { "v" }, cmd = "mark_viewed", icon = "check" },
+	{ id = "mark-all-viewed", title = "Review: mark all files viewed", keys = { "shift+v" }, cmd = "mark_all_viewed", icon = "check" },
+}
+
+for _, def in SHARED_CMDS do
+	block_cmd(GIT_KIND, "git-" .. def.id, def.title, def.keys, def.cmd, def.icon)
+	block_cmd(DOC_KIND, "doc-" .. def.id, def.title, def.keys, def.cmd, def.icon)
+end
+
+local GIT_ONLY_CMDS: { { id: string, title: string, keys: { string }, cmd: string } } = {
+	{ id = "git-next-change", title = "Review: next change", keys = { "f7", "alt+down" }, cmd = "next_change" },
+	{ id = "git-prev-change", title = "Review: previous change", keys = { "shift+f7", "alt+up" }, cmd = "prev_change" },
+	{ id = "git-prev-commit", title = "Review: previous commit", keys = { "[" }, cmd = "prev_commit" },
+	{ id = "git-next-commit", title = "Review: next commit", keys = { "]" }, cmd = "next_commit" },
+	{ id = "git-toggle-full-file", title = "Review: toggle full file context", keys = { "w" }, cmd = "toggle_full_file" },
+	{ id = "git-toggle-layout", title = "Review: toggle one file / all files", keys = { "m" }, cmd = "toggle_layout" },
+	{ id = "git-fold-files", title = "Review: fold or expand all files", keys = { "z" }, cmd = "fold_files" },
+}
+
+for _, def in GIT_ONLY_CMDS do
+	block_cmd(GIT_KIND, def.id, def.title, def.keys, def.cmd, nil)
+end
+
+-- ---------- in-review LSP queries (#264) ----------
+
+local function open_location(cx: WindowCx, loc: LspLocation)
+	local ok = pcall(function()
+		cx.docs:open(loc.path, { how = "beside", line = loc.line })
+	end)
+	if not ok then
+		cx:open(loc.path, "beside")
+	end
+end
+
+local function pick_locations(cx: WindowCx, placeholder: string, locs: { LspLocation })
+	if #locs == 0 then
+		cx:toast("info", "No locations found")
+		return
+	end
+	if #locs == 1 then
+		open_location(cx, locs[1])
+		return
+	end
+	local items = {}
+	for i, loc in locs do
+		local name = string.match(loc.path, "[^/]+$") or loc.path
+		table.insert(items, {
+			id = tostring(i),
+			label = string.format("%s:%d", name, loc.line),
+			detail = loc.path,
+		})
+	end
+	cx:pick({ items = items, placeholder = placeholder } :: any):next(function(item, _, cx2)
+		if item and cx2 then
+			local idx = tonumber((item :: any).id)
+			if idx and locs[idx] then
+				open_location(cx2, locs[idx])
+			end
+		end
+	end)
+end
+
+local function with_cursor_symbol(cx: WindowCx, fn: (cx: WindowCx, pane: number, path: string, line: number, col: number, sym: string) -> ())
+	local pane = cx.session:focused()
+	if not pane then
+		return
+	end
+	local sel = cx.session:selection(pane)
+	local sel_text = if sel and type(sel.text) == "string" then sel.text else nil
+	send(cx, { op = "cursor_place", pane = pane }):next(function(place, err, cx2)
+		if not cx2 then
+			return
+		end
+		if err or not place or place.error or type(place.path) ~= "string" then
+			cx2:toast("info", "Move cursor to a diff line first")
+			return
+		end
+		local col, sym = model.symbol_col(tostring(place.text or ""), sel_text)
+		fn(cx2, pane, place.path, tonumber(place.line) or 1, col, sym)
+	end)
+end
+
+tern.command({
+	id = "git-lsp-definition",
+	title = "Review: go to definition (LSP)",
+	block = GIT_KIND,
+	keys = { "f12" },
+	icon = "open",
+	run = function(cx)
+		with_cursor_symbol(cx, function(cx2, _pane, path, line, col, _sym)
+			local ok, aw = pcall(function()
+				return cx2.lsp:definition(path, line, col)
+			end)
+			if not ok then
+				cx2:toast("error", "LSP unavailable", tostring(aw))
+				return
+			end
+			aw:next(function(locs, err, cx3)
+				if not cx3 then
+					return
+				end
+				if err then
+					cx3:toast("error", "LSP definition failed", tostring(err))
+				elseif locs then
+					pick_locations(cx3, "Go to definition", locs)
+				end
+			end)
+		end)
+	end,
+})
+
+tern.command({
+	id = "git-lsp-references",
+	title = "Review: find references (LSP)",
+	block = GIT_KIND,
+	keys = { "shift+f12" },
+	icon = "list",
+	run = function(cx)
+		with_cursor_symbol(cx, function(cx2, _pane, path, line, col, _sym)
+			local ok, aw = pcall(function()
+				return cx2.lsp:references(path, line, col, true)
+			end)
+			if not ok then
+				cx2:toast("error", "LSP unavailable", tostring(aw))
+				return
+			end
+			aw:next(function(locs, err, cx3)
+				if not cx3 then
+					return
+				end
+				if err then
+					cx3:toast("error", "LSP references failed", tostring(err))
+				elseif locs then
+					pick_locations(cx3, string.format("References (%d)", #locs), locs)
+				end
+			end)
+		end)
+	end,
+})
+
+tern.command({
+	id = "git-lsp-hover",
+	title = "Review: show hover (LSP)",
+	block = GIT_KIND,
+	keys = { "i" },
+	icon = "help",
+	run = function(cx)
+		with_cursor_symbol(cx, function(cx2, pane, path, line, col, sym)
+			local ok, aw = pcall(function()
+				return cx2.lsp:hover(path, line, col)
+			end)
+			if not ok then
+				cx2:toast("error", "LSP unavailable", tostring(aw))
+				return
+			end
+			aw:next(function(hover, err, cx3)
+				if not cx3 then
+					return
+				end
+				if err then
+					cx3:toast("error", "LSP hover failed", tostring(err))
+				elseif not hover or hover.contents == "" then
+					cx3:toast("info", "No hover info")
+				else
+					local title = if sym ~= "" then "LSP · " .. sym else "LSP hover"
+					send(cx3, { op = "lsp_hover", pane = pane, title = title, contents = hover.contents, kind = hover.kind })
+				end
+			end)
+		end)
+	end,
+})
+
 -- ⌘P in a review block picks among the review's files.
 tern.override("open_file", function(cx)
 	local pane = focused_review(cx)

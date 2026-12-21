@@ -995,6 +995,9 @@ M.KEYS = {
 	{ keys = "r / R", group = "Threads", doc = "Resolve / reopen", git = "Resolve / reopen" },
 	{ keys = "a", group = "Threads", doc = "Ask the agent about this thread", git = "Ask the agent about this thread" },
 	{ keys = "o", group = "Threads", doc = "Open the place in the editor", git = "Open the place in the editor" },
+	{ keys = "F12", group = "Threads", doc = "", git = "Go to definition (LSP)" },
+	{ keys = "⇧F12", group = "Threads", doc = "", git = "Find references (LSP)" },
+	{ keys = "i", group = "Threads", doc = "", git = "Show hover info (LSP)" },
 	{ keys = "y", group = "Threads", doc = "Copy thread reference", git = "Copy thread reference" },
 	{ keys = "f", group = "Filter", doc = "Filter: all, agent, open, blocking", git = "Filter: all, agent, open, blocking" },
 	{ keys = "v / V", group = "Review", doc = "Mark file / all files viewed", git = "Mark file / commit viewed" },
@@ -1056,6 +1059,63 @@ function M.summary(t: Thread): string
 end
 
 -- Parses `tern-review://<op>?k=v&...` into op and params.
+local LSP_KEYWORDS: { [string]: boolean } = {
+	["local"] = true, ["function"] = true, ["fn"] = true, ["pub"] = true, ["let"] = true,
+	["const"] = true, ["var"] = true, ["val"] = true, ["return"] = true, ["if"] = true,
+	["else"] = true, ["elseif"] = true, ["then"] = true, ["end"] = true, ["for"] = true,
+	["while"] = true, ["in"] = true, ["do"] = true, ["import"] = true, ["export"] = true,
+	["from"] = true, ["use"] = true, ["mod"] = true, ["def"] = true, ["class"] = true,
+	["async"] = true, ["await"] = true, ["type"] = true, ["struct"] = true, ["enum"] = true,
+	["impl"] = true, ["trait"] = true, ["match"] = true, ["switch"] = true, ["case"] = true,
+	["break"] = true, ["continue"] = true, ["true"] = true, ["false"] = true, ["nil"] = true,
+	["null"] = true, ["none"] = true, ["self"] = true, ["this"] = true, ["super"] = true,
+	["new"] = true, ["try"] = true, ["catch"] = true, ["finally"] = true, ["throw"] = true,
+	["with"] = true, ["as"] = true, ["is"] = true, ["not"] = true, ["and"] = true, ["or"] = true,
+	["mut"] = true, ["ref"] = true, ["static"] = true, ["private"] = true, ["public"] = true,
+	["protected"] = true, ["readonly"] = true, ["interface"] = true, ["package"] = true,
+	["func"] = true, ["go"] = true, ["defer"] = true, ["chan"] = true, ["select"] = true,
+	["range"] = true,
+}
+
+local function byte_to_scalar_col(s: string, byte_idx: number): number
+	if byte_idx <= 1 then
+		return 1
+	end
+	local n = utf8.len(string.sub(s, 1, byte_idx - 1))
+	return (n or (byte_idx - 1)) + 1
+end
+
+-- 1-based Unicode scalar column and symbol name on `line` for LSP queries.
+function M.symbol_col(line: string, selected: string?): (number, string)
+	if type(selected) == "string" then
+		local trimmed = string.match(selected, "^%s*(.-)%s*$") or ""
+		if trimmed ~= "" and not string.find(trimmed, "\n", 1, true) then
+			local b = string.find(line, trimmed, 1, true)
+			if b then
+				return byte_to_scalar_col(line, b), trimmed
+			end
+		end
+	end
+	local first_col: number? = nil
+	local first_word: string? = nil
+	local pos = 1
+	while true do
+		local s, e, word = string.find(line, "([%a_][%w_]*)", pos)
+		if not s or not e or not word then
+			break
+		end
+		local col = byte_to_scalar_col(line, s)
+		if not first_col then
+			first_col, first_word = col, word
+		end
+		if not LSP_KEYWORDS[word] then
+			return col, word
+		end
+		pos = e + 1
+	end
+	return first_col or 1, first_word or ""
+end
+
 function M.parse_link(url: string): (string?, { [string]: string })
 	local op, query = string.match(url, "^tern%-review://([%w%-]+)%??(.*)$")
 	local params: { [string]: string } = {}

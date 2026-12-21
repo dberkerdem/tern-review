@@ -111,6 +111,27 @@ tern.on("message", function(ev, cx)
 			end
 		end, data.cwd)
 		return nil
+	elseif op == "cmd" then
+		local e = shared.entry(data.pane)
+		if not e or not e.h.cmd then
+			return { error = "not a review block" }
+		end
+		e.h.cmd(e.state, tostring(data.cmd or ""))
+		return true
+	elseif op == "cursor_place" then
+		local e = shared.entry(data.pane)
+		if not e or not e.h.cursor_place then
+			return { error = "not a review block" }
+		end
+		local place = e.h.cursor_place(e.state)
+		return if place then place else { error = "no line selected" }
+	elseif op == "lsp_hover" then
+		local e = shared.entry(data.pane)
+		if not e or not e.h.lsp_hover then
+			return { error = "not a review block" }
+		end
+		e.h.lsp_hover(e.state, tostring(data.title or "Hover"), tostring(data.contents or ""), tostring(data.kind or "markdown"))
+		return true
 	elseif op == "pending" then
 		shared.set_pending(data.path, data.from, data.to)
 		return true

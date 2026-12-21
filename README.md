@@ -67,8 +67,9 @@ Document review comes first; code review second.
 - Press `b` to toggle the **Files | Threads** sidebar in code or document reviews, even for a single document. Click a thread to jump to its file and line, switching commits if needed.
 - Each file has one frame around its header, content or diff, and inline comments. Fold the file to show just the header.
 - Code reviews show **One file** by default. Use the pager or `J`/`K` to switch files. Toggle **Full file** (`w`) to see changes inline and comment on unchanged lines.
-- Unified diffs use Tern's native Tree-Sitter syntax highlighting and word-level emphasis by default in both **Hunk** and **Full file** views. Drag-select highlighted text and press `c` to comment on the selected lines. To click any line directly, turn off **Syntax highlight** in **Diff Options**.
-- Use `F7`/`⇧F7` to jump to the next/previous change block in the file, especially in **Full file** mode. Press `o` to open the focused line in Tern's editor beside the review for LSP navigation (`F12`, ⌘-click, Find References).
+- Unified and side-by-side diffs use Tern's native Tree-Sitter syntax highlighting and word-level emphasis in both **Hunk** and **Full file** views. Click any line directly to move the cursor, or drag-select text and press `c` to comment on the selected lines.
+- Use `F7`/`⇧F7` to jump to the next/previous change block in the file, especially in **Full file** mode. Use `F12` (go to definition), `⇧F12` (find references), and `i` (hover) directly inside code reviews once the read-only `lsp` capability is approved in Settings › Plugins, or press `o` to open the focused line in Tern's editor beside the review.
+- Review commands are block-scoped in Tern: they appear in the Command Palette (`⌘K`) only while a review block is focused, pause while typing in a composer, and can be rebound in Settings › Keyboard.
 - In code reviews, `z` or **Diff Options** folds or expands all files. Click **Open** in a file header to open Tern's editor at the first changed line.
 - In code and multi-document reviews, click **Unviewed only** beside the sidebar progress bar to hide viewed files in the tree. In code reviews, viewed files fold automatically and unfold on click or when their diff changes.
 - Each thread card has Resolve/Reopen, Ask and Collapse buttons; the keys do the same.

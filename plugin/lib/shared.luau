@@ -22,6 +22,12 @@ export type Handlers = {
 	-- Files for ⌘P: `{path, label, detail}`.
 	files: (state: any) -> { any },
 	goto_file: (state: any, file: string) -> (),
+	-- A block-scoped palette/key command dispatched from the window half.
+	cmd: ((state: any, name: string) -> ())?,
+	-- Current cursor file/line/text for window-side LSP queries.
+	cursor_place: ((state: any) -> { path: string, line: number, text: string }?)?,
+	-- Displays an LSP hover result inside the block.
+	lsp_hover: ((state: any, title: string, contents: string, kind: string) -> ())?,
 }
 
 type Entry = { rv: string?, state: any, h: Handlers }

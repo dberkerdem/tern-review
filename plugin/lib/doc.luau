@@ -618,6 +618,78 @@ local function toggle_sidebar(s: State)
 	sync_notes(s)
 end
 
+local function run_cmd(s: State, name: string)
+	if s.gone then
+		return
+	end
+	if name == "help" then
+		s.help = not s.help
+		s.cx:render()
+		return
+	end
+	if s.help or s.confirm or s.compose then
+		return
+	end
+	if s.waiting_agent == false then
+		s.cx:status(nil)
+	end
+	local ro = read_only(s)
+	if name == "next_thread" then
+		step_thread(s, 1, true)
+	elseif name == "prev_thread" then
+		step_thread(s, -1, true)
+	elseif name == "next_file" then
+		step_file(s, 1)
+	elseif name == "prev_file" then
+		step_file(s, -1)
+	elseif name == "next_unviewed" then
+		goto_next_unviewed(s)
+	elseif name == "toggle_thread" then
+		verb(s, "toggle")
+	elseif name == "toggle_all_threads" then
+		s.all_collapsed = not s.all_collapsed
+		s.open = {}
+	elseif name == "cycle_filter" then
+		verb(s, "filter")
+	elseif name == "toggle_sidebar" and s.data and s.data.documents then
+		toggle_sidebar(s)
+	elseif name == "copy_ref" then
+		verb(s, "copy")
+	elseif name == "open_editor" then
+		verb(s, "open")
+	elseif ro then
+		s.cx:toast("info", (s.rv or "Review") .. " is " .. tostring(s.data and s.data.review.state) .. "; it is read-only")
+		return
+	elseif name == "comment" then
+		if s.new_path and not s.rv then
+			new_comment(s, s.new_path, nil, nil, nil)
+		else
+			local token = shared.mint_selection(s.cx.pane)
+			s.cx:open("tern-review://selection?token=" .. token .. "&pane=" .. tostring(s.cx.pane))
+		end
+	elseif name == "file_comment" then
+		new_comment(s, current_path(s), nil, nil, nil)
+	elseif name == "delete_draft" then
+		delete_draft(s)
+	elseif name == "cycle_severity" then
+		verb(s, "severity")
+	elseif name == "resolve" then
+		verb(s, "resolve")
+	elseif name == "reopen" then
+		verb(s, "reopen")
+	elseif name == "ask_thread" then
+		local t = find(s, s.sel)
+		ask(s, if t then t.id else nil)
+	elseif name == "send_round" then
+		ask(s, nil)
+	elseif name == "mark_viewed" then
+		M.viewed(s, false)
+	elseif name == "mark_all_viewed" then
+		M.viewed(s, true)
+	end
+	s.cx:render()
+end
+
 local function key(s: State, k: Key, cx: BlockCx): boolean?
 	local cycle_severity = (k.name == "tab" and not k.ctrl and not k.meta and not k.alt)
 		or (k.name == "t" and (k.ctrl or k.alt))
@@ -671,66 +743,12 @@ local function key(s: State, k: Key, cx: BlockCx): boolean?
 		step_thread(s, 1, false)
 	elseif ch == "k" or k.name == "up" then
 		step_thread(s, -1, false)
-	elseif ch == "n" then
-		step_thread(s, 1, true)
-	elseif ch == "N" then
-		step_thread(s, -1, true)
-	elseif ch == "J" then
-		step_file(s, 1)
-	elseif ch == "K" then
-		step_file(s, -1)
-	elseif ch == "u" then
-		goto_next_unviewed(s)
-	elseif ch == "x" then
-		verb(s, "toggle")
-	elseif ch == "X" then
-		s.all_collapsed = not s.all_collapsed
-		s.open = {}
-	elseif ch == "f" then
-		verb(s, "filter")
-	elseif ch == "b" and s.data and s.data.documents then
-		toggle_sidebar(s)
-	elseif ch == "h" or ch == "?" then
-		s.help = true
-	elseif ch == "y" then
-		verb(s, "copy")
-	elseif ch == "o" then
-		verb(s, "open")
-	elseif ro then
-		if ch == "c" or ch == "C" or ch == "s" or ch == "a" or ch == "r" or ch == "R" or ch == "t" or ch == "d" or ch == "v" or ch == "V" or k.name == "enter" then
-			cx:toast("info", (s.rv or "Review") .. " is " .. tostring(s.data and s.data.review.state) .. "; it is read-only")
-			return true
-		end
-		return false
-	elseif ch == "c" then
-		if s.new_path and not s.rv then
-			new_comment(s, s.new_path, nil, nil, nil)
-			return true
-		end
-		-- The window reads the pressing client's selection and answers.
-		local token = shared.mint_selection(cx.pane)
-		cx:open("tern-review://selection?token=" .. token .. "&pane=" .. tostring(cx.pane))
-	elseif ch == "C" then
-		new_comment(s, current_path(s), nil, nil, nil)
 	elseif k.name == "enter" then
-		start_reply(s)
-	elseif ch == "d" then
-		delete_draft(s)
-	elseif ch == "t" then
-		verb(s, "severity")
-	elseif ch == "r" then
-		verb(s, "resolve")
-	elseif ch == "R" then
-		verb(s, "reopen")
-	elseif ch == "a" then
-		local t = find(s, s.sel)
-		ask(s, if t then t.id else nil)
-	elseif ch == "s" then
-		ask(s, nil)
-	elseif ch == "v" then
-		M.viewed(s, false)
-	elseif ch == "V" then
-		M.viewed(s, true)
+		if ro then
+			cx:toast("info", (s.rv or "Review") .. " is " .. tostring(s.data and s.data.review.state) .. "; it is read-only")
+		else
+			start_reply(s)
+		end
 	else
 		return false
 	end
@@ -1309,6 +1327,7 @@ function M.define()
 						st.cx:render()
 					end
 				end,
+				cmd = run_cmd,
 				ask_update = function(st: State, status: string, msg: string?)
 					st.ask = { status = status, msg = msg }
 					if status == "asked" then

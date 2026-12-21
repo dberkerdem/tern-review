@@ -704,7 +704,7 @@ function M.help_layer(mode: "git" | "doc"): Node
 		row("⇧⌘F", "Search in files"),
 		row("⇧⌘⏎", "Zoom pane"),
 		row("⌃⌥⌘C", "Comment from any file"),
-		row("o -> F12", "Open in editor for LSP go-to-definition"),
+		row("⌘K", "All review commands (rebindable in Settings)"),
 	}) }))
 	table.insert(sections, ui.node("row", { justify = "end" }, { small("Close", "help", { keys = { "escape" } }) }))
 	local card = ui.card("Review keys", { ui.node("scroll", { max = { h = "24lines" } }, sections) }, { icon = "help" })

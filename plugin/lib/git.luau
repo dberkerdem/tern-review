@@ -52,7 +52,6 @@ export type State = {
 	full_file: boolean,
 	active_file: string?,
 	wrap: boolean,
-	syntax_diff: boolean,
 	fold_viewed: boolean,
 	only_unviewed: boolean,
 	since: boolean,
@@ -71,6 +70,7 @@ export type State = {
 	all_collapsed: boolean,
 	filter: model.Filter,
 	help: boolean,
+	lsp_hover: { title: string, contents: string, kind: string }?,
 	confirm: string?,
 	compose: Compose?,
 	ask: { status: string, msg: string? }?,
@@ -964,7 +964,168 @@ end
 
 local apply_selection: (s: State, ranges: { any }?, text: string?) -> ()
 
--- ---------- keys ----------
+-- ---------- commands & keys ----------
+
+local function step_change(s: State, dir: number)
+	local nxt = model.step_change(model.change_runs(s.rows), s.cursor, dir)
+	if nxt then
+		local row = s.rows[nxt]
+		s.cursor = nxt
+		s.anchor = nil
+		s.active_file = row.path
+		s.file_folded[row.path] = false
+		s.scroll = row.key
+	end
+end
+
+local function run_cmd(s: State, name: string)
+	if s.gone then
+		return
+	end
+	if name == "help" then
+		s.lsp_hover = nil
+		s.help = not s.help
+		s.cx:render()
+		return
+	end
+	if s.help or s.confirm or s.compose then
+		return
+	end
+	s.lsp_hover = nil
+	if not s.waiting_agent then
+		s.cx:status(nil)
+	end
+	local ro = read_only(s)
+	if name == "next_change" then
+		step_change(s, 1)
+	elseif name == "prev_change" then
+		step_change(s, -1)
+	elseif name == "next_thread" then
+		step_thread(s, 1)
+	elseif name == "prev_thread" then
+		step_thread(s, -1)
+	elseif name == "next_file" then
+		step_file(s, 1)
+	elseif name == "prev_file" then
+		step_file(s, -1)
+	elseif name == "next_unviewed" then
+		goto_next_unviewed(s)
+	elseif name == "next_commit" then
+		if s.scope ~= "commits" then
+			if s.data and #s.data.commits > 0 then
+				set_scope(s, "commits", 1)
+			end
+		else
+			show_commit(s, s.commit + 1)
+		end
+	elseif name == "prev_commit" then
+		if s.scope ~= "commits" then
+			if s.data and #s.data.commits > 0 then
+				set_scope(s, "commits", #s.data.commits)
+			end
+		else
+			show_commit(s, s.commit - 1)
+		end
+	elseif name == "toggle_thread" then
+		verb(s, "toggle")
+	elseif name == "toggle_all_threads" then
+		s.all_collapsed = not s.all_collapsed
+		s.open = {}
+	elseif name == "toggle_full_file" then
+		toggle_full_file(s)
+	elseif name == "toggle_layout" then
+		set_layout(s, not s.single_file)
+	elseif name == "fold_files" then
+		fold_files(s, nil)
+	elseif name == "cycle_filter" then
+		verb(s, "filter")
+	elseif name == "toggle_sidebar" then
+		s.sidebar_override = not sidebar_visible(s)
+	elseif name == "copy_ref" then
+		verb(s, "copy")
+	elseif name == "open_editor" then
+		verb(s, "open")
+	elseif ro then
+		return
+	elseif name == "comment" then
+		if s.anchor then
+			apply_selection(s, nil)
+		else
+			local token = shared.mint_selection(s.cx.pane)
+			s.cx:open("tern-review://selection?token=" .. token .. "&pane=" .. tostring(s.cx.pane))
+		end
+	elseif name == "file_comment" then
+		local r = s.rows[s.cursor]
+		if r and r.path then
+			s.file_folded[r.path] = false
+			s.compose = { kind = "new", path = r.path, text = "", severity = "question" }
+		end
+	elseif name == "delete_draft" then
+		verb(s, "delete")
+	elseif name == "cycle_severity" then
+		verb(s, "severity")
+	elseif name == "resolve" then
+		verb(s, "resolve")
+	elseif name == "reopen" then
+		verb(s, "reopen")
+	elseif name == "ask_thread" then
+		verb(s, "ask")
+	elseif name == "send_round" then
+		ask(s, nil)
+	elseif name == "mark_viewed" then
+		viewed(s, false)
+	elseif name == "mark_all_viewed" then
+		viewed(s, true)
+	end
+	s.cx:render()
+end
+
+local function cursor_place(s: State): { path: string, line: number, text: string }?
+	local root = s.data and s.data.review and s.data.review.root
+	if not root then
+		return nil
+	end
+	local r = s.rows[s.cursor]
+	if r and r.kind == "line" and r.path then
+		return {
+			path = root .. "/" .. r.path,
+			line = r.new or r.old or 1,
+			text = r.text or "",
+		}
+	end
+	if s.active_file then
+		return { path = root .. "/" .. s.active_file, line = 1, text = "" }
+	end
+	return nil
+end
+
+local function find_diff_row(s: State, fi: number, side: string?, old_n: number?, new_n: number?): number?
+	for i, r in s.rows do
+		if r.kind == "line" and r.file_idx == fi then
+			if old_n and new_n then
+				if r.old == old_n and r.new == new_n then
+					return i
+				end
+			elseif side == "old" and old_n then
+				if r.old == old_n and r.lk == "del" then
+					return i
+				end
+			elseif side == "new" and new_n then
+				if r.new == new_n and r.lk == "add" then
+					return i
+				end
+			end
+		end
+	end
+	for i, r in s.rows do
+		if r.kind == "line" and r.file_idx == fi then
+			if (side == "old" and old_n and r.old == old_n) or (side == "new" and new_n and r.new == new_n) then
+				return i
+			end
+		end
+	end
+	return nil
+end
 
 local function key(s: State, k: Key, cx: BlockCx): boolean?
 	if s.compose and s.compose.kind == "new"
@@ -992,6 +1153,13 @@ local function key(s: State, k: Key, cx: BlockCx): boolean?
 		end
 		return r ~= nil
 	end
+	if s.lsp_hover then
+		if k.name == "escape" or k.text == "i" then
+			s.lsp_hover = nil
+			return true
+		end
+		return false
+	end
 	if s.help then
 		if k.name == "escape" or k.name == "h" or k.text == "?" then
 			s.help = false
@@ -1013,21 +1181,7 @@ local function key(s: State, k: Key, cx: BlockCx): boolean?
 			return true
 		end
 	end
-	if (k.name == "f7" and not k.alt) or (k.alt and (k.name == "down" or k.name == "up")) then
-		local dir = if k.name == "up" or (k.name == "f7" and k.shift) then -1 else 1
-		local nxt = model.step_change(model.change_runs(s.rows), s.cursor, dir)
-		if nxt then
-			local row = s.rows[nxt]
-			s.cursor = nxt
-			s.anchor = nil
-			s.active_file = row.path
-			s.file_folded[row.path] = false
-			s.scroll = row.key
-		end
-		return true
-	end
 	local ch = k.text or k.name
-	local ro = read_only(s)
 	if (ch == "j" or k.name == "down") and not k.shift then
 		move_cursor(s, 1, false)
 	elseif (ch == "k" or k.name == "up") and not k.shift then
@@ -1036,88 +1190,10 @@ local function key(s: State, k: Key, cx: BlockCx): boolean?
 		move_cursor(s, 1, true)
 	elseif k.name == "up" and k.shift then
 		move_cursor(s, -1, true)
-	elseif ch == "n" then
-		step_thread(s, 1)
-	elseif ch == "N" then
-		step_thread(s, -1)
-	elseif ch == "J" then
-		step_file(s, 1)
-	elseif ch == "K" then
-		step_file(s, -1)
-	elseif ch == "u" then
-		goto_next_unviewed(s)
-	elseif ch == "]" then
-		if s.scope ~= "commits" then
-			if s.data and #s.data.commits > 0 then
-				set_scope(s, "commits", 1)
-			end
-		else
-			show_commit(s, s.commit + 1)
-		end
-	elseif ch == "[" then
-		if s.scope ~= "commits" then
-			if s.data and #s.data.commits > 0 then
-				set_scope(s, "commits", #s.data.commits)
-			end
-		else
-			show_commit(s, s.commit - 1)
-		end
-	elseif ch == "x" then
-		verb(s, "toggle")
-	elseif ch == "X" then
-		s.all_collapsed = not s.all_collapsed
-		s.open = {}
-	elseif ch == "w" then
-		toggle_full_file(s)
-	elseif ch == "m" then
-		set_layout(s, not s.single_file)
-	elseif ch == "z" and not k.alt and not k.shift then
-		fold_files(s, nil)
-	elseif ch == "f" then
-		verb(s, "filter")
-	elseif ch == "b" then
-		s.sidebar_override = not sidebar_visible(s)
-	elseif ch == "h" or ch == "?" then
-		s.help = true
-	elseif ch == "y" then
-		verb(s, "copy")
-	elseif ch == "o" then
-		verb(s, "open")
 	elseif k.name == "escape" then
 		s.anchor = nil
-	elseif ro then
-		return false
-	elseif ch == "c" then
-		if s.anchor then
-			apply_selection(s, nil)
-		else
-			local token = shared.mint_selection(cx.pane)
-			cx:open("tern-review://selection?token=" .. token .. "&pane=" .. tostring(cx.pane))
-		end
-	elseif ch == "C" then
-		local r = s.rows[s.cursor]
-		if r and r.path then
-			s.file_folded[r.path] = false
-			s.compose = { kind = "new", path = r.path, text = "", severity = "question" }
-		end
-	elseif k.name == "enter" then
+	elseif k.name == "enter" and not read_only(s) then
 		start_reply(s)
-	elseif ch == "d" then
-		verb(s, "delete")
-	elseif ch == "t" then
-		verb(s, "severity")
-	elseif ch == "r" then
-		verb(s, "resolve")
-	elseif ch == "R" then
-		verb(s, "reopen")
-	elseif ch == "a" then
-		verb(s, "ask")
-	elseif ch == "s" then
-		ask(s, nil)
-	elseif ch == "v" then
-		viewed(s, false)
-	elseif ch == "V" then
-		viewed(s, true)
 	else
 		return false
 	end
@@ -1149,12 +1225,8 @@ local function line_node(s: State, r: Row, i: number, lo: number, hi: number, ro
 	if s.anchor and i >= lo and i <= hi then
 		role ..= " trv-sel"
 	end
-	local spans: { Span } = if s.syntax_diff then {
+	local spans: { Span } = {
 		ui.span(num(r.new or r.old) .. " " .. sign .. "  ", num_tok),
-	} else {
-		ui.span(num(r.old) .. " " .. num(r.new), num_tok),
-		ui.span(" │ ", "dim mono"),
-		ui.span(sign .. " ", num_tok),
 	}
 	if r.segs then
 		local ch_tok = if r.lk == "add" then "strong success" else "strong error"
@@ -1356,7 +1428,6 @@ local function build_view(s: State): (any, string?, string?)
 		"-",
 		{ id = "toggle_full_file", label = "Full file context", checked = s.full_file, keys = { "w" } },
 		{ id = "toggle_wrap", label = "Word wrap", checked = s.wrap },
-		{ id = "toggle_syntax", label = "Syntax highlight", checked = s.syntax_diff },
 		{ id = "toggle_fold_viewed", label = "Auto-fold viewed files", checked = s.fold_viewed },
 		{ id = "toggle_since", label = "Since last look", checked = s.since },
 		"-",
@@ -1762,30 +1833,21 @@ local function build_view(s: State): (any, string?, string?)
 						attach_line(old_prefix, "old", r.old)
 					end
 
-					if s.syntax_diff then
-						local inline = if has_threads or pending then has_inline else nil
-						for si, seg in model.chunk_unified(s.rows, body_start, body_end, lo, hi, inline) do
-							if seg.kind == "diff" then
-								table.insert(file_kids, ui.node("diff", {
-									key = string.format("f%du%d", fi, si),
-									hunks = seg.hunks,
-									path = f.path,
-									mode = "unified",
-									wrap = s.wrap,
-								}))
-							elseif seg.kind == "row" then
-								render_inline(s.rows[seg.row_idx])
-							else
-								render_row(seg.row_idx)
-							end
-						end
-					else
-						for idx = body_start, body_end do
-							render_row(idx)
-							local r = s.rows[idx]
-							if r.kind == "line" then
-								render_inline(r)
-							end
+					local inline = if has_threads or pending then has_inline else nil
+					for si, seg in model.chunk_unified(s.rows, body_start, body_end, lo, hi, inline) do
+						if seg.kind == "diff" then
+							table.insert(file_kids, ui.node("diff", {
+								key = string.format("f%du%d", fi, si),
+								hunks = seg.hunks,
+								path = f.path,
+								mode = "unified",
+								wrap = s.wrap,
+								actions = { line = "diff_line=" .. tostring(fi) },
+							}))
+						elseif seg.kind == "row" then
+							render_inline(s.rows[seg.row_idx])
+						else
+							render_row(seg.row_idx)
 						end
 					end
 				else
@@ -1800,6 +1862,7 @@ local function build_view(s: State): (any, string?, string?)
 								path = f.path,
 								hunks = chunk.hunks,
 								wrap = s.wrap,
+								actions = { line = "diff_line=" .. tostring(fi) },
 							}))
 						elseif chunk.kind == "threads" then
 							for _, t in chunk.threads do
@@ -1972,7 +2035,23 @@ local function build_view(s: State): (any, string?, string?)
 			read_only = ro,
 			confirm = confirm_node,
 		}),
-		layer = if s.help then ui_kit.help_layer("git") else nil,
+		layer = if s.help
+			then ui_kit.help_layer("git")
+			elseif s.lsp_hover then ui.col({
+				ui.node("overlay", { key = "lsp-hover", anchor = "center", size = "md", modal = true }, {
+					ui.card(s.lsp_hover.title, {
+						ui.node("scroll", { max = { h = "20lines" } }, {
+							if s.lsp_hover.kind == "plaintext"
+								then ui.code(s.lsp_hover.contents)
+								else ui.md(s.lsp_hover.contents),
+						}),
+						ui.node("row", { justify = "end" }, {
+							ui.button("Close", { size = "sm", variant = "quiet", keys = { "escape" }, actions = { click = "close_hover" } }),
+						}),
+					}, { icon = "code" }),
+				}),
+			})
+			else nil,
 	}
 	return out, reveal_id, focus_id
 end
@@ -2083,23 +2162,25 @@ local function event(s: State, ev: any, cx: BlockCx)
 	if ro and not safe then
 		return
 	end
-	local shift = false
-	for _, m in (ev.mods or {}) :: { string } do
-		if m == "shift" then
-			shift = true
-		end
-	end
 	if name == "line" and value then
 		local idx = tonumber(value)
 		if idx and s.rows[idx] and s.rows[idx].kind == "line" then
-			if shift then
-				s.anchor = s.anchor or s.cursor
-			else
-				s.anchor = nil
-			end
+			s.anchor = nil
 			s.cursor = idx
 			s.active_file = s.rows[idx].path
 		end
+	elseif name == "diff_line" and value then
+		local fi = tonumber(value)
+		if fi then
+			local idx = find_diff_row(s, fi, ev.side, ev.old, ev.new)
+			if idx then
+				s.anchor = nil
+				s.cursor = idx
+				s.active_file = s.rows[idx].path
+			end
+		end
+	elseif name == "close_hover" then
+		s.lsp_hover = nil
 	elseif name == "goto" and value then
 		jump_to_file(s, value)
 	elseif name == "prev_file" or name == "next_file" then
@@ -2126,8 +2207,6 @@ local function event(s: State, ev: any, cx: BlockCx)
 		s.split_mode = not s.split_mode
 	elseif name == "toggle_wrap" then
 		s.wrap = not s.wrap
-	elseif name == "toggle_syntax" then
-		s.syntax_diff = not s.syntax_diff
 	elseif name == "toggle_fold_viewed" then
 		s.fold_viewed = not s.fold_viewed
 	elseif name == "toggle_since" then
@@ -2354,7 +2433,6 @@ function M.define()
 				full_file = if sv and type(sv.full_file) == "boolean" then sv.full_file else false,
 				active_file = if sv and type(sv.active_file) == "string" then sv.active_file else nil,
 				wrap = if sv and type(sv.wrap) == "boolean" then sv.wrap else false,
-				syntax_diff = if sv and type(sv.syntax_diff) == "boolean" then sv.syntax_diff else true,
 				fold_viewed = if sv and type(sv.fold_viewed) == "boolean" then sv.fold_viewed else true,
 				only_unviewed = if sv then sv.only_unviewed == true else false,
 				since = if sv and type(sv.since) == "boolean" then sv.since else false,
@@ -2373,6 +2451,7 @@ function M.define()
 				all_collapsed = false,
 				filter = "all",
 				help = false,
+				lsp_hover = nil,
 				confirm = nil,
 				compose = nil,
 				ask = nil,
@@ -2408,6 +2487,13 @@ function M.define()
 				ref = M.ref,
 				files = M.files,
 				goto_file = M.goto_file,
+				cmd = run_cmd,
+				cursor_place = cursor_place,
+				lsp_hover = function(st: State, title: string, contents: string, kind: string)
+					st.help = false
+					st.lsp_hover = { title = title, contents = contents, kind = kind }
+					st.cx:render()
+				end,
 				ask_update = function(st: State, status: string, msg: string?)
 					st.ask = { status = status, msg = msg }
 					if status == "asked" then
@@ -2431,7 +2517,6 @@ function M.define()
 				full_file = s.full_file,
 				active_file = s.active_file,
 				wrap = s.wrap,
-				syntax_diff = s.syntax_diff,
 				fold_viewed = s.fold_viewed,
 				only_unviewed = s.only_unviewed,
 				since = s.since,
