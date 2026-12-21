@@ -1,0 +1,9 @@
+# 2.4: two quick opens give one block.
+! tern open /tmp/trv-e2e/repo/.tern-review/rv_1.review & tern open /tmp/trv-e2e/repo/.tern-review/rv_1.review; wait; sleep 1.5
+plugins expect "c1 · blocking"
+! sleep 1
+! test "$(tern ctl --control /tmp/trv-e2e/ctl.sock state | jq '[.tabs[].panes]|add')" = 2
+# A later open focuses the block that is already open.
+! tern open /tmp/trv-e2e/repo/.tern-review/rv_1.review
+! sleep 1
+! test "$(tern ctl --control /tmp/trv-e2e/ctl.sock state | jq '[.tabs[].panes]|add')" = 2

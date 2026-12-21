@@ -1,0 +1,19 @@
+schema = 1
+id = "tern-review"
+name = "Review"
+version = "0.1.0"
+description = "Review documents and code with agents: inline threads, rounds, and asks."
+icon = "message-square"
+host = "host.luau"
+window = "window.luau"
+styles = ["review.css"]
+
+[[blocks]]
+id = "review-doc"
+title = "Review (document)"
+palette = false
+
+[[blocks]]
+id = "review-git"
+title = "Review (code)"
+palette = false

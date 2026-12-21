@@ -1,0 +1,31 @@
+/* The selected thread card gets an outline (TERN-17). */
+[data-surface^="plugin.tern-review."] [data-role="trv-selected"] {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+/* Agent threads: a dashed edge, so color is not the only signal. */
+[data-surface^="plugin.tern-review."] [data-role="trv-agent"] {
+  border-left-style: dashed;
+}
+/* review-git diff rows. */
+[data-surface="plugin.tern-review.review-git"] [data-role~="trv-line"] {
+  white-space: pre;
+  font-family: var(--mono, monospace);
+  cursor: default;
+}
+[data-surface="plugin.tern-review.review-git"] [data-role~="trv-add"] {
+  background: color-mix(in srgb, var(--ok, #3a3) 12%, transparent);
+}
+[data-surface="plugin.tern-review.review-git"] [data-role~="trv-del"] {
+  background: color-mix(in srgb, var(--bad, #c33) 12%, transparent);
+}
+[data-surface="plugin.tern-review.review-git"] [data-role~="trv-sel"] {
+  background: var(--accent-tint-strong, rgba(80, 140, 255, 0.25));
+}
+[data-surface="plugin.tern-review.review-git"] [data-role~="trv-cursor"] {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+[data-surface="plugin.tern-review.review-git"] [data-role="trv-hunk"] {
+  font-family: var(--mono, monospace);
+  opacity: 0.8;
+}

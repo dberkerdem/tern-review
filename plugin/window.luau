@@ -1,0 +1,477 @@
+--!strict
+-- Window half: routes for `.review` files and `tern-review://` links, the
+-- file-block commands (⌥⌘C, ⌥⌘R), palette commands, overrides, highlights
+-- and agent asks.
+
+local model = require("./lib/model")
+
+local DOC_KIND = "tern-review.review-doc"
+local GIT_KIND = "tern-review.review-git"
+
+local function config(): { [string]: any }
+	local ok, v = pcall(tern.kv.get, "config")
+	return if ok and type(v) == "table" then v else {}
+end
+
+local function decode(s: string): string
+	return (string.gsub(s, "%%(%x%x)", function(h)
+		return string.char(tonumber(h, 16) :: number)
+	end))
+end
+
+-- The review block in `pane`, if it is one: "doc", "git" or nil.
+local function review_kind(cx: WindowCx, pane: number?): string?
+	if not pane then
+		return nil
+	end
+	local info = cx.session:pane(pane)
+	if not info then
+		return nil
+	end
+	if info.block == DOC_KIND then
+		return "doc"
+	elseif info.block == GIT_KIND then
+		return "git"
+	end
+	return nil
+end
+
+local function send(cx: WindowCx, data: any, timeout: number?): Awaitable<any>
+	return cx.hosts:send("local", data, { timeout_ms = timeout or 15000 })
+end
+
+-- Opens a review pointer: focuses a block already showing it, else opens
+-- the right block kind beside the focused pane.
+local function open_pointer(cx: WindowCx, pointer: string, how: How?)
+	send(cx, { op = "resolve", pointer = pointer }):next(function(answer, err, cx2)
+		if not cx2 then
+			return
+		end
+		if err or not answer or answer.error then
+			cx2:toast("error", "Cannot open the review", err or (answer and answer.error))
+			return
+		end
+		if answer.pane then
+			cx2.layout:focus(answer.pane)
+			return
+		end
+		if answer.pending then
+			return
+		end
+		local kind = if answer.kind == "git" then GIT_KIND else DOC_KIND
+		local pane = cx2:new_block(kind, { pointer }, how or "default")
+		if not pane then
+			cx2:toast("error", "Cannot open the review", "The tern-review plugin does not run on this host")
+		end
+	end)
+end
+
+local function is_local(cx: WindowCx, host: string): boolean
+	local ok, hosts = pcall(function()
+		return cx.hosts:list()
+	end)
+	if not ok then
+		return true
+	end
+	for _, h in hosts :: { any } do
+		if h.id == "local" or h["local"] == true then
+			return h.name == host or host == "local" or host == ""
+		end
+	end
+	return true
+end
+
+tern.route.open(function(req, cx)
+	if not is_local(cx, req.host) then
+		return nil
+	end
+	if string.sub(req.path, -7) == ".review" then
+		open_pointer(cx, req.path, if req.how == "default" then nil else req.how)
+		return { handled = true }
+	end
+	local cfg = config()
+	if cfg["review.open_markdown"] == true and string.lower(string.sub(req.path, -3)) == ".md" and req.origin ~= "carly" then
+		local path = req.path
+		send(cx, { op = "find_review", path = path }):next(function(answer, err, cx2)
+			if not cx2 then
+				return
+			end
+			if not err and answer and answer.pointer then
+				open_pointer(cx2, answer.pointer)
+			else
+				cx2:new_block(DOC_KIND, { "new:" .. path }, "default")
+			end
+		end)
+		return { handled = true }
+	end
+	return nil
+end)
+
+-- ---------- agent asks ----------
+
+local function prompt_for(answer: any): string
+	if answer.thread and answer.thread ~= tern.json.null then
+		return string.format(
+			"Review %s: answer thread %s with trv (skill: tern-review).\nRun: trv thread show %s %s",
+			answer.review,
+			answer.thread,
+			answer.review,
+			answer.thread
+		)
+	end
+	return string.format(
+		"Review %s, round %s: answer the waiting threads with trv (skill: tern-review).\nRun: trv thread list %s --waiting",
+		answer.review,
+		tostring(answer.round),
+		answer.review
+	)
+end
+
+local function inside(cwd: string, root: string): boolean
+	return cwd == root or string.sub(cwd, 1, #root + 1) == root .. "/"
+end
+
+local function deliver(cx: WindowCx, ask_id: string, answer: any)
+	local prompt = prompt_for(answer)
+	local root = answer.root
+	local pinned = if answer.agent_command ~= tern.json.null then answer.agent_command else nil
+	local agents = cx.agents:list()
+	local target: number? = nil
+	if pinned then
+		for _, a in agents do
+			if a.command == pinned and a.state ~= "exited" then
+				target = a.pane
+				break
+			end
+		end
+	else
+		local last = tern.kv.get("agent:" .. answer.review)
+		local best: any = nil
+		for _, a in agents do
+			if a.state ~= "exited" and type(a.cwd) == "string" and inside(a.cwd, root) then
+				if a.pane == last then
+					best = a
+					break
+				end
+				if not best or (a.state == "idle" and best.state ~= "idle") or (a.state == best.state and a.pane < best.pane) then
+					best = a
+				end
+			end
+		end
+		target = best and best.pane
+	end
+	local ok, err = pcall(function()
+		if target then
+			cx.agents:ask(target, prompt)
+		else
+			local cmd = pinned or config()["agent.default_command"]
+			if cmd == "" or cmd == tern.json.null then
+				cmd = nil
+			end
+			target = cx.agents:start({ prompt = prompt, cwd = root, command = cmd })
+		end
+	end)
+	-- A second ask while one is pending is fine: every ask says the same.
+	if not ok and string.find(tostring(err), "pending prompt", 1, true) then
+		ok = true
+	end
+	if ok and target then
+		tern.kv.set("agent:" .. answer.review, target)
+	end
+	send(cx, { op = "asked", ask = ask_id, ok = ok, agent = if target then "pane " .. tostring(target) else nil })
+	if not ok then
+		cx:toast("error", "Could not ask the agent", tostring(err))
+	end
+end
+
+-- ---------- links ----------
+
+local function sync_notes(cx: WindowCx, pane: number)
+	send(cx, { op = "notes", pane = pane }):next(function(answer, err, cx2)
+		if err or not cx2 or not answer then
+			return
+		end
+		local keep: { [string]: boolean } = {}
+		for _, note in answer.notes do
+			keep[note.id] = true
+			pcall(function()
+				cx2.session:annotate(pane, note)
+			end)
+		end
+		for _, old in cx2.session:annotations(pane) do
+			if not keep[old.id] then
+				cx2.session:unannotate(pane, old.id)
+			end
+		end
+	end)
+end
+
+tern.route.link(function(link, cx)
+	local op, p = model.parse_link(link.url)
+	if not op then
+		return nil
+	end
+	if op == "ask" then
+		-- Only a link from a review block carries a valid ask; the host
+		-- answers each id once.
+		if review_kind(cx, link.pane) and p.ask then
+			local ask_id = p.ask
+			send(cx, { op = "claim", ask = ask_id }):next(function(answer, err, cx2)
+				if not cx2 then
+					return
+				end
+				if err then
+					cx2:toast("error", "Ask failed", err)
+				elseif answer then
+					deliver(cx2, ask_id, answer)
+				end
+			end)
+		end
+	elseif op == "selection" and p.token then
+		local pane = tonumber(p.pane)
+		local sel = pane and cx.session:selection(pane) or nil
+		local ranges = if sel and sel.source then sel.source.ranges else nil
+		send(cx, { op = "selection", token = p.token, ranges = ranges })
+	elseif op == "sync" and p.pane then
+		local pane = tonumber(p.pane)
+		if pane then
+			sync_notes(cx, pane)
+		end
+	elseif op == "open" and p.path then
+		local path = decode(p.path)
+		local line = tonumber(p.line) or 1
+		local ok = pcall(function()
+			cx.docs:open(path, { how = "beside", line = line })
+		end)
+		if not ok then
+			cx:open(path, "beside")
+		end
+	end
+	return { handled = true }
+end)
+
+tern.on("annotation", function(ev, cx)
+	if ev.act == "click" then
+		send(cx, { op = "select", pane = ev.pane, thread = ev.id })
+		return true
+	end
+	return false
+end)
+
+-- ---------- file block commands ----------
+
+-- The focused file block: its path and the normalized byte range of the
+-- selection, or of the caret's line when nothing is selected.
+local function file_target(cx: WindowCx): (string?, number?, number?, string?)
+	local pane = cx.session:focused()
+	if not pane then
+		return nil, nil, nil, "Focus a file first"
+	end
+	local r = cx.session:read(pane)
+	if type(r) ~= "table" or r.kind ~= "file" or not r.path then
+		return nil, nil, nil, "Focus a file block first"
+	end
+	if r.dirty then
+		return nil, nil, nil, "Save the file first: comments anchor to the text on disk"
+	end
+	local path = r.path :: string
+	local ok, raw = pcall(tern.fs.read, path, 8 * 1024 * 1024)
+	if not ok then
+		return path, nil, nil, nil
+	end
+	local sel = r.selection
+	if type(sel) == "table" and sel.anchor and sel.head and sel.anchor ~= sel.head then
+		local a, b = math.min(sel.anchor, sel.head), math.max(sel.anchor, sel.head)
+		return path, model.normalize_offset(raw, a), model.normalize_offset(raw, b), nil
+	end
+	local caret = r.caret
+	if type(caret) == "table" and caret.line then
+		local text = string.gsub(string.gsub(raw, "^\239\187\191", ""), "\r\n", "\n")
+		local at = 0
+		local line = 1
+		while line < caret.line do
+			local nl = string.find(text, "\n", at + 1, true)
+			if not nl then
+				break
+			end
+			at = nl
+			line += 1
+		end
+		local from, to = model.line_range(text, at)
+		if to > from then
+			return path, from, to, nil
+		end
+	end
+	return path, nil, nil, nil
+end
+
+local function review_this_file(cx: WindowCx, with_comment: boolean)
+	local path, from, to, problem = file_target(cx)
+	if problem or not path then
+		cx:toast("info", problem or "Focus a file first")
+		return
+	end
+	local file = path :: string
+	local function go(cx2: WindowCx)
+		send(cx2, { op = "find_review", path = file }):next(function(answer, err, cx3)
+			if not cx3 then
+				return
+			end
+			if err or (answer and answer.error) then
+				cx3:toast("error", "Cannot look up reviews", err or answer.error)
+				return
+			end
+			if answer and answer.pointer then
+				open_pointer(cx3, answer.pointer, "beside")
+			else
+				cx3:new_block(DOC_KIND, { "new:" .. file }, "beside")
+			end
+		end)
+	end
+	if with_comment then
+		send(cx, { op = "pending", path = file, from = from, to = to }):next(function(_, err, cx2)
+			if cx2 and not err then
+				go(cx2)
+			end
+		end)
+	else
+		go(cx)
+	end
+end
+
+tern.command({
+	id = "comment",
+	title = "Review: comment",
+	icon = "message-square",
+	keys = { "alt+cmd+c" },
+	run = function(cx)
+		review_this_file(cx, true)
+	end,
+})
+
+tern.command({
+	id = "this-file",
+	title = "Review: this file",
+	icon = "file-check",
+	keys = { "alt+cmd+r" },
+	run = function(cx)
+		review_this_file(cx, false)
+	end,
+})
+
+-- ---------- palette ----------
+
+tern.command({
+	id = "open",
+	title = "Review: open…",
+	icon = "list",
+	run = function(cx)
+		send(cx, { op = "list" }):next(function(answer, err, cx2)
+			if not cx2 then
+				return
+			end
+			if err or not answer or answer.error then
+				cx2:toast("error", "Cannot list reviews", err or (answer and answer.error))
+				return
+			end
+			local items = {}
+			for _, r in answer.reviews do
+				table.insert(items, {
+					id = r.pointer,
+					label = r.id .. " · " .. tostring(r.title or ""),
+					detail = string.format("%s · open %d · waiting %d · %s", r.kind, r.counts.open, r.counts.waiting, r.root),
+				})
+			end
+			if #items == 0 then
+				cx2:toast("info", "No active reviews")
+				return
+			end
+			cx2:pick({ items = items, placeholder = "Open a review" } :: any):next(function(item, _, cx3)
+				if item and cx3 then
+					open_pointer(cx3, (item :: any).id)
+				end
+			end)
+		end)
+	end,
+})
+
+local function focused_review(cx: WindowCx): number?
+	local pane = cx.session:focused()
+	if pane and review_kind(cx, pane) then
+		return pane
+	end
+	return nil
+end
+
+tern.command({
+	id = "close",
+	title = "Review: close",
+	icon = "check",
+	available = function(cx)
+		return focused_review(cx) ~= nil
+	end,
+	run = function(cx)
+		local pane = focused_review(cx)
+		if not pane then
+			return
+		end
+		cx:pick({
+			items = {
+				{ id = "approved", label = "Approve and close" },
+				{ id = "closed", label = "Close without approving" },
+			},
+		} :: any):next(function(item, _, cx2)
+			if item and cx2 then
+				send(cx2, { op = "close", pane = pane, state = (item :: any).id }):next(function(answer, err, cx3)
+					if cx3 and (err or (answer and answer.error)) then
+						cx3:toast("error", "Close failed", err or answer.error)
+					end
+				end)
+			end
+		end)
+	end,
+})
+
+tern.command({
+	id = "copy-ref",
+	title = "Review: copy thread reference",
+	icon = "copy",
+	available = function(cx)
+		return focused_review(cx) ~= nil
+	end,
+	run = function(cx)
+		local pane = focused_review(cx)
+		if not pane then
+			return
+		end
+		send(cx, { op = "ref", pane = pane }):next(function(answer, _, cx2)
+			if cx2 and answer and answer.ref then
+				cx2:copy(answer.ref)
+				cx2:toast("success", "Copied " .. answer.ref)
+			end
+		end)
+	end,
+})
+
+-- ⌘P in a review block picks among the review's files.
+tern.override("open_file", function(cx)
+	local pane = focused_review(cx)
+	if not pane then
+		return false
+	end
+	send(cx, { op = "files", pane = pane }):next(function(answer, _, cx2)
+		if not cx2 or not answer or not answer.files then
+			return
+		end
+		local items = {}
+		for _, f in answer.files do
+			table.insert(items, { id = f.path, label = f.label, detail = f.detail })
+		end
+		cx2:pick({ items = items, placeholder = "Review files" } :: any):next(function(item, _, cx3)
+			if item and cx3 then
+				send(cx3, { op = "goto_file", pane = pane, file = (item :: any).id })
+			end
+		end)
+	end)
+	return true
+end)

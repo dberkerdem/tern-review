@@ -75,11 +75,13 @@ pub fn run<R: BufRead + Send + 'static, W: Write>(ctx: &mut Ctx, input: R, outpu
     spawn_reader(input, tx);
 
     let stamp = key(ctx.store.stamp_path());
-    let mut dirs: HashSet<(PathBuf, bool)> = HashSet::new();
-    let mut add_dir = |w: &mut notify::RecommendedWatcher, d: &Path, recursive: bool| {
+    // Registered again on every `watch` line: a folder deleted and created
+    // again (a branch switch, a re-cloned checkout) loses its OS watch.
+    let add_dir = |w: &mut notify::RecommendedWatcher, d: &Path, recursive: bool| {
         let d = canon(d);
-        if d.is_dir() && dirs.insert((d.clone(), recursive)) {
+        if d.is_dir() {
             let mode = if recursive { RecursiveMode::Recursive } else { RecursiveMode::NonRecursive };
+            let _ = w.unwatch(&d);
             let _ = w.watch(&d, mode);
         }
     };

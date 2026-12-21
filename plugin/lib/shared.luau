@@ -1,0 +1,391 @@
+--!strict
+-- Host-wide state shared by every review block: which blocks are open, the
+-- one `trv watch` child, agent asks, pending comments and selections.
+
+local trv = require("./trv")
+
+local M = {}
+
+export type Handlers = {
+	-- A watch line for this block's review.
+	changed: (state: any, line: any) -> (),
+	-- Highlight notes for the window half.
+	notes: (state: any) -> { any },
+	-- An annotation click asked to select a thread.
+	select: (state: any, thread: string) -> (),
+	-- The window's selection for a `c` press (`nil` ranges: nothing selected).
+	selection: (state: any, ranges: { any }?) -> (),
+	-- An ask changed state: `status` is "asked", "failed" or "done".
+	ask_update: (state: any, status: string, msg: string?) -> (),
+	-- `rv_42#c5` of the selected thread.
+	ref: (state: any) -> string?,
+	-- Files for ⌘P: `{path, label, detail}`.
+	files: (state: any) -> { any },
+	goto_file: (state: any, file: string) -> (),
+}
+
+type Entry = { rv: string?, state: any, h: Handlers }
+
+local blocks: { [number]: Entry } = {}
+
+function M.register(pane: number, state: any, h: Handlers)
+	blocks[pane] = { rv = nil, state = state, h = h }
+end
+
+function M.entry(pane: number): Entry?
+	return blocks[pane]
+end
+
+-- Panes showing review `rv`. Panes that closed without `unmount` reaching
+-- us yet are dropped here.
+function M.panes_of(rv: string): { number }
+	local live: { [number]: boolean } = {}
+	for _, p in tern.pane.list() do
+		live[p.pane] = true
+	end
+	local out = {}
+	for pane, e in blocks do
+		if not live[pane] then
+			M.unregister(pane)
+		elseif e.rv == rv then
+			table.insert(out, pane)
+		end
+	end
+	table.sort(out)
+	return out
+end
+
+-- ---------- watcher ----------
+
+local watcher: Child? = nil
+local counts: { [string]: number } = {}
+local cursors: { [string]: number } = {}
+
+local function send(line: string)
+	if watcher then
+		local ok, err = pcall(function()
+			(watcher :: Child):write(line .. "\n")
+		end)
+		if not ok then
+			tern.log.warn("tern-review: watch write failed: " .. tostring(err))
+		end
+	end
+end
+
+local start_watcher: () -> ()
+
+local function on_line(line: string)
+	local ok, v = pcall(tern.json.decode, line)
+	if not ok or type(v) ~= "table" then
+		return
+	end
+	local rv = v.review
+	if v.kind == "event" and rv and v.event then
+		cursors[rv] = math.max(cursors[rv] or 0, v.event.id)
+	end
+	if v.kind == "watch-error" then
+		tern.log.warn("tern-review: watch error: " .. tostring(v.error))
+	end
+	if type(rv) ~= "string" then
+		return
+	end
+	for _, e in blocks do
+		if e.rv == rv then
+			local okh, err = pcall(function()
+				e.h.changed(e.state, v)
+			end)
+			if not okh then
+				tern.log.warn("tern-review: block update failed: " .. tostring(err))
+			end
+		end
+	end
+end
+
+local function any_watched(): boolean
+	for _, n in counts do
+		if n > 0 then
+			return true
+		end
+	end
+	return false
+end
+
+start_watcher = function()
+	local me: Child? = nil
+	local ok, child = pcall(tern.process.spawn, trv.argv({ "watch" }), {
+		stdout = function(line: string)
+			-- A retired watcher's late output is ignored.
+			if watcher == me then
+				on_line(line)
+			end
+		end,
+		exit = function(r: SpawnExit)
+			if watcher ~= me then
+				return
+			end
+			watcher = nil
+			-- Restart after a crash while blocks still need it.
+			if any_watched() then
+				tern.log.warn("tern-review: trv watch exited (" .. tostring(r.status) .. "); restarting")
+				tern.timer(500, function()
+					if watcher == nil and any_watched() then
+						start_watcher()
+					end
+				end)
+			end
+		end,
+	})
+	if not ok then
+		tern.log.warn("tern-review: cannot start trv watch: " .. tostring(child))
+		return
+	end
+	me = child
+	watcher = child
+	for rv, n in counts do
+		if n > 0 then
+			send(string.format("watch %s --since %d", rv, cursors[rv] or 0))
+		end
+	end
+end
+
+-- A block starts showing `rv` (at event `cursor`).
+function M.watch(pane: number, rv: string, cursor: number)
+	local e = blocks[pane]
+	if not e or e.rv == rv then
+		return
+	end
+	if e.rv then
+		M.unwatch(pane)
+	end
+	e.rv = rv
+	cursors[rv] = math.max(cursors[rv] or 0, cursor)
+	counts[rv] = (counts[rv] or 0) + 1
+	if watcher == nil then
+		start_watcher()
+	elseif counts[rv] == 1 then
+		send(string.format("watch %s --since %d", rv, cursors[rv]))
+	end
+end
+
+-- The block stops showing its review (closing, or switching review).
+function M.unwatch(pane: number)
+	local e = blocks[pane]
+	if not e or not e.rv then
+		return
+	end
+	local rv = e.rv :: string
+	e.rv = nil
+	counts[rv] = (counts[rv] or 1) - 1
+	if counts[rv] <= 0 then
+		counts[rv] = nil
+		send("unwatch " .. rv)
+	end
+	if not any_watched() and watcher then
+		local w = watcher :: Child
+		watcher = nil
+		pcall(function()
+			w:close_stdin()
+		end)
+	end
+end
+
+function M.unregister(pane: number)
+	M.unwatch(pane)
+	blocks[pane] = nil
+end
+
+function M.stop_watcher()
+	if watcher then
+		local w = watcher :: Child
+		watcher = nil
+		pcall(function()
+			w:close_stdin()
+		end)
+	end
+end
+
+function M.watcher_running(): boolean
+	return watcher ~= nil
+end
+
+-- ---------- one-time tokens (asks, selections) ----------
+
+local seq = 0
+local function mint(prefix: string): string
+	seq += 1
+	return string.format("%s%d%04d", prefix, seq, math.floor(tern.now()) % 10000)
+end
+
+type Ask = {
+	pane: number,
+	answer: any, -- nil while waiting, a table, or false
+	claim: any, -- the window's claim event, while waiting for the answer
+	claimed: boolean,
+	asked: boolean,
+}
+
+local asks: { [string]: Ask } = {}
+
+local function update(a: Ask, status: string, msg: string?)
+	local e = blocks[a.pane]
+	if e then
+		pcall(e.h.ask_update, e.state, status, msg)
+	end
+end
+
+-- Mints an ask id for block `pane`. Call `answer` once the round is sent.
+function M.mint_ask(pane: number): string
+	local id = mint("a")
+	local a: Ask = { pane = pane, answer = nil, claim = nil, claimed = false, asked = false }
+	asks[id] = a
+	tern.timer(2000, function()
+		if asks[id] == a and not a.claimed then
+			asks[id] = nil
+			update(a, "failed", "no window took the ask; press a to retry")
+		end
+	end)
+	return id
+end
+
+local function after_answer(id: string, a: Ask)
+	tern.timer(10000, function()
+		if asks[id] == a and not a.asked then
+			asks[id] = nil
+			update(a, "failed", "not delivered; press a to retry")
+		end
+	end)
+end
+
+-- The send finished: `answer` is what the window builds the prompt from, or
+-- `false` when the send failed.
+function M.answer(id: string, answer: any)
+	local a = asks[id]
+	if not a then
+		return
+	end
+	a.answer = answer
+	if a.claim then
+		local ev = a.claim
+		a.claim = nil
+		ev:reply(answer)
+		if answer == false then
+			asks[id] = nil
+		else
+			after_answer(id, a)
+		end
+	end
+end
+
+-- The window claims an ask from its link. Only the first claim counts.
+function M.claim(id: string, ev: any): any
+	local a = asks[id]
+	if not a or a.claimed then
+		return false
+	end
+	a.claimed = true
+	if a.answer ~= nil then
+		if a.answer == false then
+			asks[id] = nil
+		else
+			after_answer(id, a)
+		end
+		return a.answer
+	end
+	a.claim = ev
+	return nil
+end
+
+function M.asked(id: string, ok: boolean, agent: any)
+	local a = asks[id]
+	if not a then
+		return
+	end
+	a.asked = true
+	asks[id] = nil
+	if ok then
+		update(a, "asked", if type(agent) == "string" then "asked " .. agent else "asked the agent")
+	else
+		update(a, "failed", "not delivered; press a to retry")
+	end
+end
+
+-- ---------- selections for `c` ----------
+
+local selections: { [string]: number } = {}
+
+function M.mint_selection(pane: number): string
+	local t = mint("s")
+	selections[t] = pane
+	tern.timer(5000, function()
+		selections[t] = nil
+	end)
+	return t
+end
+
+function M.selection(token: string, ranges: { any }?)
+	local pane = selections[token]
+	selections[token] = nil
+	local e = pane and blocks[pane]
+	if e then
+		e.h.selection(e.state, ranges)
+	end
+end
+
+function M.notes(pane: number): { notes: { any } }
+	local e = blocks[pane]
+	return { notes = if e then e.h.notes(e.state) else {} }
+end
+
+function M.select_thread(pane: number, thread: string)
+	local e = blocks[pane]
+	if e then
+		e.h.select(e.state, thread)
+	end
+end
+
+-- ---------- pending comments from a file block (⌥⌘C) ----------
+
+local pending: { [string]: { from: number?, to: number?, at: number } } = {}
+
+function M.set_pending(path: string, from: number?, to: number?)
+	pending[path] = { from = from, to = to, at = tern.now() }
+end
+
+function M.take_pending(path: string): { from: number?, to: number? }?
+	local p = pending[path]
+	pending[path] = nil
+	if p and tern.now() - p.at < 60000 then
+		return { from = p.from, to = p.to }
+	end
+	return nil
+end
+
+-- ---------- opening a pointer file ----------
+
+local opening: { [string]: number } = {}
+
+-- Answers the window's route: the review's id and kind, an open pane to
+-- focus, or `pending` while the same review is already being opened.
+function M.resolve_open(pointer: string, ev: any)
+	trv.run({ "review", "show", pointer }, nil, function(out, err)
+		if err then
+			ev:reply({ error = err.error, kind_error = err.kind })
+			return
+		end
+		local rv = out.review.id
+		local panes = M.panes_of(rv)
+		if #panes > 0 then
+			ev:reply({ review = rv, kind = out.review.kind, pane = panes[1] })
+			return
+		end
+		local t = opening[rv]
+		if t and tern.now() - t < 2000 then
+			ev:reply({ review = rv, kind = out.review.kind, pending = true })
+			return
+		end
+		opening[rv] = tern.now()
+		ev:reply({ review = rv, kind = out.review.kind })
+	end)
+end
+
+return M

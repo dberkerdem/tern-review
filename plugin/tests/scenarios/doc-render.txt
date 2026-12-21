@@ -1,0 +1,7 @@
+# 2.2: a review opens beside, shows blocks and cards, keeps highlights after an edit.
+! tern open /tmp/trv-e2e/repo/.tern-review/rv_1.review && sleep 1.5
+plugins expect "c1 · blocking"
+plugins expect "rv_1"
+! printf 'Intro line.\n\n' | cat - design.md > d.tmp && mv d.tmp design.md && sleep 2
+plugins expect "Intro line."
+plugins expect "c2 · question"
