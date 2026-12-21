@@ -6,7 +6,8 @@ license.workspace = true
 
 [dependencies]
 clap = { version = "4.6.10", features = ["derive", "env"] }
-serde_json = "1.0.157"
+serde = "1.0.230"
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
 trv-config = { version = "0.1.0", path = "../trv-config" }
 trv-contract = { version = "0.1.0", path = "../trv-contract" }
 trv-core = { version = "0.1.0", path = "../trv-core" }
@@ -15,6 +16,7 @@ trv-core = { version = "0.1.0", path = "../trv-core" }
 assert_cmd = "2.2.2"
 jsonschema = "0.67.0"
 tempfile = "3.27.0"
+trv-store = { path = "../trv-store" }
 
 [lints]
 workspace = true
@@ -22,3 +24,27 @@ workspace = true
 [[bin]]
 name = "trv"
 path = "src/main.rs"
+
+[[test]]
+name = "contract"
+path = "../../tests/contract/main.rs"
+
+[[test]]
+name = "behavior"
+path = "../../tests/behavior/main.rs"
+
+[[test]]
+name = "flows"
+path = "../../tests/flows/main.rs"
+
+[[test]]
+name = "concurrency"
+path = "../../tests/concurrency/main.rs"
+
+[[test]]
+name = "watch"
+path = "../../tests/watch/main.rs"
+
+[[test]]
+name = "migration"
+path = "../../tests/migration/main.rs"

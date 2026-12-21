@@ -1,0 +1,822 @@
+//! Reviews: create, resolve, list, show, refresh, close, reopen, pin, rm, open, prune.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use trv_contract::*;
+use trv_store::rusqlite::{Connection, params};
+use trv_store::sql_err;
+
+use crate::model::*;
+use crate::{Ctx, absolute, anchor, diff, relative, text, viewed};
+
+// ---------- resolution ----------
+
+/// Resolves `RV`: an id, a pointer file path, or (omitted) the checkout's active review.
+pub fn resolve(ctx: &mut Ctx, rv: Option<&str>) -> Result<ReviewRow> {
+    match rv {
+        Some(s) if parse_review_id(s).is_some() => load_review(ctx.store.conn(), parse_review_id(s).unwrap_or_default()),
+        Some(s) => resolve_pointer(ctx, s),
+        None => resolve_from_cwd(ctx),
+    }
+}
+
+fn resolve_pointer(ctx: &mut Ctx, raw: &str) -> Result<ReviewRow> {
+    let path = absolute(&ctx.cwd, Path::new(raw));
+    if !path.is_file() {
+        return Err(TrvError::not_found(format!("review '{raw}' not found (not an id like rv_42, nor a .review file)"))
+            .hint("Run `trv review list --all` to see valid ids."));
+    }
+    let id = read_pointer(&path)?;
+    let row = load_review(ctx.store.conn(), id)?;
+    let in_checkout = path.parent().filter(|p| p.file_name().is_some_and(|n| n == ".tern-review")).and_then(Path::parent);
+    if let (Some(checkout), Some(_)) = (in_checkout, &row.repo) {
+        let checkout = absolute(&ctx.cwd, checkout).to_string_lossy().into_owned();
+        if checkout != row.root {
+            let now = ctx.now();
+            ctx.store.write(|tx| {
+                tx.execute("UPDATE review SET root = ?2, updated_at = ?3 WHERE id = ?1", params![row.id, checkout, now])
+                    .map_err(sql_err)?;
+                insert_event(tx, row.id, EventKind::ReviewUpdated, None, now)?;
+                Ok(())
+            })?;
+            ctx.notes.push(format!("{} moved: root updated from {} to {}", row.rv(), row.root, checkout));
+            return load_review(ctx.store.conn(), id);
+        }
+    }
+    Ok(row)
+}
+
+pub fn read_pointer(path: &Path) -> Result<i64> {
+    let bad = || TrvError::invalid(format!("{} is not a tern-review pointer file", path.display()));
+    let raw = std::fs::read_to_string(path).map_err(|_| bad())?;
+    let v: serde_json::Value = serde_json::from_str(&raw).map_err(|_| bad())?;
+    if v.get("v").and_then(|x| x.as_i64()) != Some(1) {
+        return Err(bad());
+    }
+    v.get("id").and_then(|x| x.as_i64()).filter(|n| *n > 0).ok_or_else(bad)
+}
+
+fn checkout_root(ctx: &Ctx, dir: &Path) -> Result<PathBuf> {
+    Ok(match ctx.git.toplevel(dir)? {
+        Some(t) => absolute(dir, &t),
+        None => absolute(dir, Path::new(".")),
+    })
+}
+
+fn resolve_from_cwd(ctx: &mut Ctx) -> Result<ReviewRow> {
+    let root = checkout_root(ctx, &ctx.cwd)?.to_string_lossy().into_owned();
+    let rows = load_reviews(ctx.store.conn(), "WHERE root = ?1 AND state = 'active' ORDER BY id DESC", &[&root])?;
+    match rows.len() {
+        0 => Err(TrvError::not_found(format!("no active review for {root}"))
+            .hint("Create one: `trv review create --doc FILE` or `trv review create --base BRANCH`")),
+        1 => Ok(rows.into_iter().next().unwrap_or_else(|| unreachable!())),
+        _ => Err(TrvError::invalid(format!(
+            "several active reviews for {root}: {}; name one",
+            rows.iter().map(ReviewRow::rv).collect::<Vec<_>>().join(", ")
+        ))
+        .hint("Run `trv review list` to see them.")),
+    }
+}
+
+// ---------- create ----------
+
+pub struct DocCreate {
+    pub files: Vec<PathBuf>,
+    pub title: Option<String>,
+    pub reuse: bool,
+    pub agent_command: Option<String>,
+}
+
+pub struct GitCreate {
+    pub base: Option<String>,
+    pub head: Option<String>,
+    pub title: Option<String>,
+    pub reuse: bool,
+    pub agent_command: Option<String>,
+}
+
+/// Reads a reviewed file as normalized text; `None` if it does not exist.
+pub fn read_doc(root: &str, path: &str) -> Result<Option<String>> {
+    let full = Path::new(root).join(path);
+    match std::fs::read(&full) {
+        Ok(b) => text::normalize(&b, path).map(Some),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(TrvError::internal(format!("cannot read {}: {e}", full.display()))),
+    }
+}
+
+fn common_dir(paths: &[PathBuf]) -> PathBuf {
+    let mut common: PathBuf = paths[0].parent().map(Path::to_path_buf).unwrap_or_default();
+    for p in &paths[1..] {
+        while !p.starts_with(&common) {
+            if !common.pop() {
+                break;
+            }
+        }
+    }
+    common
+}
+
+pub fn create_doc(ctx: &mut Ctx, args: DocCreate) -> Result<ReviewCreated> {
+    if args.files.is_empty() {
+        return Err(TrvError::invalid("--doc needs at least one file"));
+    }
+    let mut files = Vec::new();
+    for f in &args.files {
+        let p = absolute(&ctx.cwd, f);
+        if !p.is_file() {
+            return Err(TrvError::not_found(format!("file '{}' not found", f.display())));
+        }
+        if !files.contains(&p) {
+            files.push(p);
+        }
+    }
+    let dir_of = |p: &PathBuf| p.parent().map(Path::to_path_buf).unwrap_or_default();
+    let first_top = ctx.git.toplevel(&dir_of(&files[0]))?.map(|t| absolute(&ctx.cwd, &t));
+    for f in &files[1..] {
+        let top = ctx.git.toplevel(&dir_of(f))?.map(|t| absolute(&ctx.cwd, &t));
+        if top != first_top {
+            return Err(TrvError::invalid(format!(
+                "{} and {} are in different checkouts; review them separately",
+                files[0].display(),
+                f.display()
+            )));
+        }
+    }
+    let (root, repo) = match &first_top {
+        Some(t) => (t.clone(), Some(ctx.git.dirs(t)?.1.to_string_lossy().into_owned())),
+        None => {
+            if !ctx.config.outside_git() {
+                return Err(TrvError::invalid(format!(
+                    "{} is outside any git checkout; document reviews outside git are off (docs.outside_git)",
+                    files[0].display()
+                ))
+                .hint("Turn them on: `trv config set docs.outside_git true`"));
+            }
+            (common_dir(&files), None)
+        }
+    };
+    let root_s = root.to_string_lossy().into_owned();
+    let mut docs: Vec<(String, String)> = Vec::new();
+    for f in &files {
+        let rel = relative(&root, f).ok_or_else(|| TrvError::invalid(format!("{} is not inside {}", f.display(), root.display())))?;
+        let txt = read_doc(&root_s, &rel)?.ok_or_else(|| TrvError::not_found(format!("file '{rel}' not found")))?;
+        docs.push((rel, txt));
+    }
+
+    if args.reuse {
+        let want: HashSet<&str> = docs.iter().map(|(p, _)| p.as_str()).collect();
+        let rows = load_reviews(ctx.store.conn(), "WHERE root = ?1 AND kind = 'doc' AND state = 'active' ORDER BY id DESC", &[&root_s])?;
+        for row in rows {
+            let have = doc_paths(ctx.store.conn(), row.id)?;
+            if have.iter().map(String::as_str).collect::<HashSet<_>>() == want {
+                let review = payload(ctx, &row)?;
+                return Ok(ReviewCreated { id: row.rv(), created: false, review });
+            }
+        }
+    }
+
+    if repo.is_some() {
+        ctx.git.exclude_pointer_dir(&root)?;
+    }
+    let title = args.title.clone().unwrap_or_else(|| {
+        let name = docs[0].0.rsplit('/').next().unwrap_or(&docs[0].0).to_string();
+        if docs.len() > 1 { format!("{name} +{}", docs.len() - 1) } else { name }
+    });
+    let now = ctx.now();
+    let id = ctx.store.write(|tx| {
+        tx.execute(
+            "INSERT INTO review (kind, root, repo, title, state, agent_command, created_at, updated_at) \
+             VALUES ('doc', ?1, ?2, ?3, 'active', ?4, ?5, ?5)",
+            params![root_s, repo, title, args.agent_command, now],
+        )
+        .map_err(sql_err)?;
+        let id = tx.last_insert_rowid();
+        for (i, (path, txt)) in docs.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO document (review_id, path, position, hash, text) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id, path, i as i64, text::sha256_hex(txt.as_bytes()), txt],
+            )
+            .map_err(sql_err)?;
+        }
+        Ok(id)
+    })?;
+    finish_create(ctx, id)
+}
+
+fn finish_create(ctx: &mut Ctx, id: i64) -> Result<ReviewCreated> {
+    let row = load_review(ctx.store.conn(), id)?;
+    write_pointer(ctx, &row)?;
+    let review = payload(ctx, &row)?;
+    Ok(ReviewCreated { id: row.rv(), created: true, review })
+}
+
+pub fn write_pointer(ctx: &Ctx, row: &ReviewRow) -> Result<PathBuf> {
+    let p = row.pointer(ctx.data());
+    if let Some(dir) = p.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| TrvError::internal(format!("cannot create {}: {e}", dir.display())))?;
+    }
+    std::fs::write(&p, format!("{{\"v\":1,\"id\":{}}}\n", row.id))
+        .map_err(|e| TrvError::internal(format!("cannot write {}: {e}", p.display())))?;
+    Ok(p)
+}
+
+pub fn doc_paths(conn: &Connection, id: i64) -> Result<Vec<String>> {
+    let mut st = conn.prepare("SELECT path FROM document WHERE review_id = ?1 ORDER BY position").map_err(sql_err)?;
+    let rows = st.query_map([id], |r| r.get::<_, String>(0)).map_err(sql_err)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(sql_err)
+}
+
+pub fn create_git(ctx: &mut Ctx, args: GitCreate) -> Result<ReviewCreated> {
+    let root = ctx
+        .git
+        .toplevel(&ctx.cwd)?
+        .map(|t| absolute(&ctx.cwd, &t))
+        .ok_or_else(|| TrvError::invalid("not inside a git checkout; code reviews need one").hint("For a document, run `trv review create --doc FILE`."))?;
+    let base = match args.base.clone().or_else(|| ctx.config.default_base()) {
+        Some(b) => b,
+        None => ctx.git.default_base(&root)?.ok_or_else(|| {
+            TrvError::invalid("no --base given, review.default_base is not set, and origin/HEAD is missing")
+                .hint("Pass the base branch: `trv review create --base main`")
+        })?,
+    };
+    let head = match args.head.clone() {
+        Some(h) => h,
+        None => ctx.git.current_head(&root)?,
+    };
+    let commits = ctx.git.commits(&root, &base, &head)?;
+    let root_s = root.to_string_lossy().into_owned();
+    if args.reuse {
+        let rows = load_reviews(
+            ctx.store.conn(),
+            "WHERE root = ?1 AND kind = 'git' AND state = 'active' AND base = ?2 AND head = ?3 ORDER BY id DESC",
+            &[&root_s, &base, &head],
+        )?;
+        if let Some(row) = rows.into_iter().next() {
+            let review = payload(ctx, &row)?;
+            return Ok(ReviewCreated { id: row.rv(), created: false, review });
+        }
+    }
+    let shas: Vec<String> = commits.iter().map(|c| c.sha.clone()).collect();
+    let pids = ctx.git.patch_ids(&root, &shas)?;
+    let repo = ctx.git.dirs(&root)?.1.to_string_lossy().into_owned();
+    ctx.git.exclude_pointer_dir(&root)?;
+    let title = args.title.clone().unwrap_or_else(|| format!("{head} vs {base}"));
+    let now = ctx.now();
+    let id = ctx.store.write(|tx| {
+        tx.execute(
+            "INSERT INTO review (kind, root, repo, base, head, title, state, agent_command, created_at, updated_at) \
+             VALUES ('git', ?1, ?2, ?3, ?4, ?5, 'active', ?6, ?7, ?7)",
+            params![root_s, repo, base, head, title, args.agent_command, now],
+        )
+        .map_err(sql_err)?;
+        let id = tx.last_insert_rowid();
+        for (i, c) in commits.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO \"commit\" (review_id, sha, patch_id, position, subject) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id, c.sha, pids[i], i as i64, c.subject],
+            )
+            .map_err(sql_err)?;
+        }
+        Ok(id)
+    })?;
+    finish_create(ctx, id)
+}
+
+// ---------- payloads ----------
+
+/// Review payload with file counts computed from disk / git.
+pub fn payload(ctx: &Ctx, row: &ReviewRow) -> Result<Review> {
+    let files = if row.orphaned() {
+        (0, 0)
+    } else {
+        match row.kind {
+            ReviewKind::Doc => {
+                let st = viewed::doc_status(ctx, row)?;
+                (st.iter().filter(|d| d.viewed).count() as u32, st.len() as u32)
+            }
+            ReviewKind::Git => match commit_rows(ctx.store.conn(), row.id).and_then(|c| commits_payload(ctx, row, &c, None)) {
+                Ok(cs) => count_commit_files(&cs),
+                Err(_) => (0, 0),
+            },
+        }
+    };
+    row.to_payload(ctx.store.conn(), ctx.data(), files)
+}
+
+fn count_commit_files(cs: &[Commit]) -> (u32, u32) {
+    let all = cs.iter().flat_map(|c| c.files.iter());
+    let (mut v, mut t) = (0, 0);
+    for f in all {
+        t += 1;
+        if f.viewed {
+            v += 1;
+        }
+    }
+    (v, t)
+}
+
+#[derive(Debug, Clone)]
+pub struct CommitRow {
+    pub sha: String,
+    pub patch_id: String,
+    pub position: i64,
+    pub subject: String,
+}
+
+pub fn commit_rows(conn: &Connection, id: i64) -> Result<Vec<CommitRow>> {
+    let mut st = conn
+        .prepare("SELECT sha, patch_id, position, subject FROM \"commit\" WHERE review_id = ?1 ORDER BY position")
+        .map_err(sql_err)?;
+    let rows = st
+        .query_map([id], |r| Ok(CommitRow { sha: r.get(0)?, patch_id: r.get(1)?, position: r.get(2)?, subject: r.get(3)? }))
+        .map_err(sql_err)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(sql_err)
+}
+
+fn commits_payload(ctx: &Ctx, row: &ReviewRow, commits: &[CommitRow], with_diff: Option<&str>) -> Result<Vec<Commit>> {
+    let marks = viewed::marks(ctx.store.conn(), row.id)?;
+    let mut out = Vec::new();
+    for c in commits {
+        let diff = ctx.git.commit_diff(Path::new(&row.root), &c.sha)?;
+        let files = diff
+            .iter()
+            .map(|f| CommitFile {
+                path: f.path.clone(),
+                old_path: f.old_path.clone(),
+                status: f.status,
+                viewed: marks.get(&(c.sha.clone(), f.path.clone())).is_some_and(|m| *m == diff::fingerprint(f)),
+            })
+            .collect();
+        out.push(Commit {
+            sha: c.sha.clone(),
+            patch_id: c.patch_id.clone(),
+            position: c.position,
+            subject: c.subject.clone(),
+            files,
+            diff: (with_diff == Some(c.sha.as_str())).then_some(diff),
+        });
+    }
+    Ok(out)
+}
+
+// ---------- list / show ----------
+
+pub struct ListArgs {
+    pub all: bool,
+    pub state: Option<ReviewState>,
+    pub file: Option<PathBuf>,
+    pub limit: Option<usize>,
+    pub cursor: Option<String>,
+}
+
+pub fn page<T>(items: Vec<T>, limit: Option<usize>, cursor: Option<&str>) -> Result<(Vec<T>, Option<String>)> {
+    let start: usize = match cursor {
+        Some(c) => c.parse().map_err(|_| TrvError::invalid(format!("--cursor '{c}' is not a cursor from a previous page")))?,
+        None => 0,
+    };
+    let total = items.len();
+    let taken: Vec<T> = items.into_iter().skip(start).take(limit.unwrap_or(usize::MAX)).collect();
+    let end = start + taken.len();
+    Ok((taken, (end < total).then(|| end.to_string())))
+}
+
+pub fn list(ctx: &mut Ctx, args: ListArgs) -> Result<ReviewList> {
+    if args.limit == Some(0) {
+        return Err(TrvError::invalid("--limit must be at least 1"));
+    }
+    let rows = match (args.state, args.all) {
+        (Some(s), _) => load_reviews(ctx.store.conn(), "WHERE state = ?1 ORDER BY updated_at DESC, id DESC", &[&s.as_str()])?,
+        (None, true) => load_reviews(ctx.store.conn(), "ORDER BY updated_at DESC, id DESC", &[])?,
+        (None, false) => load_reviews(ctx.store.conn(), "WHERE state = 'active' ORDER BY updated_at DESC, id DESC", &[])?,
+    };
+    let rows = match &args.file {
+        Some(f) => {
+            let want = absolute(&ctx.cwd, f);
+            let mut keep = Vec::new();
+            for r in rows {
+                if r.kind == ReviewKind::Doc && doc_paths(ctx.store.conn(), r.id)?.iter().any(|p| absolute(Path::new(&r.root), Path::new(p)) == want) {
+                    keep.push(r);
+                }
+            }
+            keep
+        }
+        None => rows,
+    };
+    let (rows, next_cursor) = page(rows, args.limit, args.cursor.as_deref())?;
+    let reviews = rows.iter().map(|r| payload(ctx, r)).collect::<Result<Vec<_>>>()?;
+    Ok(ReviewList { reviews, next_cursor })
+}
+
+pub fn show(ctx: &mut Ctx, row: ReviewRow, refresh_first: bool, sha: Option<&str>) -> Result<ReviewShow> {
+    let row = if refresh_first && row.state == ReviewState::Active && !row.orphaned() {
+        refresh(ctx, &row)?;
+        load_review(ctx.store.conn(), row.id)?
+    } else {
+        row
+    };
+    let conn = ctx.store.conn();
+    let messages = load_messages(conn, row.id, None, false)?;
+    let mut threads: Vec<Thread> = load_threads(conn, row.id, None)?
+        .iter()
+        .filter(|t| ctx.actor == Actor::Reviewer || t.status != ThreadStatus::Draft)
+        .map(|t| thread_payload(t, &messages, ctx.actor))
+        .collect();
+    let mut documents = None;
+    let mut commits = None;
+    let files;
+    match row.kind {
+        ReviewKind::Doc => {
+            if sha.is_some() {
+                return Err(TrvError::invalid("--sha is only for code reviews"));
+            }
+            let status = viewed::doc_status(ctx, &row)?;
+            let mut docs = Vec::new();
+            for d in viewed::documents(conn, row.id)? {
+                let blocks = text::blocks(&d.text);
+                for t in threads.iter_mut().filter(|t| t.anchor.path.as_deref() == Some(d.path.as_str())) {
+                    if let Some(at) = t.anchor.at {
+                        t.anchor.block = text::block_of(&blocks, at);
+                    }
+                }
+                let v = status.iter().find(|s| s.path == d.path).is_some_and(|s| s.viewed);
+                docs.push(Document { path: d.path, position: d.position, hash: d.hash, viewed: v, blocks: Some(blocks) });
+            }
+            files = (docs.iter().filter(|d| d.viewed).count() as u32, docs.len() as u32);
+            documents = Some(docs);
+        }
+        ReviewKind::Git => {
+            let rows = commit_rows(conn, row.id)?;
+            let shas: Vec<String> = rows.iter().map(|c| c.sha.clone()).collect();
+            let want = sha.map(|s| crate::git::Git::match_sha(&shas, s).map(str::to_string)).transpose()?;
+            let cs = if row.orphaned() { Vec::new() } else { commits_payload(ctx, &row, &rows, want.as_deref())? };
+            files = count_commit_files(&cs);
+            commits = Some(cs);
+        }
+    }
+    let review = row.to_payload(conn, ctx.data(), files)?;
+    let cursor = max_event(conn, row.id)?;
+    Ok(ReviewShow { review, documents, commits, threads, cursor })
+}
+
+// ---------- refresh ----------
+
+pub fn refresh_cmd(ctx: &mut Ctx, row: &ReviewRow) -> Result<ReviewRefreshed> {
+    row.require_active()?;
+    if row.orphaned() {
+        return Err(TrvError::conflict(format!("{} is orphaned: {} no longer exists", row.rv(), row.root))
+            .hint("Remove it: `trv review rm RV --as reviewer`, or `trv prune --as reviewer`"));
+    }
+    refresh(ctx, row)
+}
+
+/// Re-anchors threads to the current files or commits. Writes only what changed.
+pub fn refresh(ctx: &mut Ctx, row: &ReviewRow) -> Result<ReviewRefreshed> {
+    let before = max_event(ctx.store.conn(), row.id)?;
+    match row.kind {
+        ReviewKind::Doc => refresh_docs(ctx, row, None)?,
+        ReviewKind::Git => refresh_git(ctx, row)?,
+    }
+    let conn = ctx.store.conn();
+    Ok(ReviewRefreshed { review: row.rv(), events: events_after(conn, row.id, before)?, cursor: max_event(conn, row.id)? })
+}
+
+/// Refreshes the documents of a doc review (all, or one path) in one write.
+pub fn refresh_docs(ctx: &mut Ctx, row: &ReviewRow, only: Option<&str>) -> Result<()> {
+    let docs = viewed::documents(ctx.store.conn(), row.id)?;
+    let threads = load_threads(ctx.store.conn(), row.id, None)?;
+    let mut plan = DocPlan::default();
+    for d in docs.iter().filter(|d| only.is_none_or(|p| p == d.path)) {
+        let current = read_doc(&row.root, &d.path)?;
+        plan_doc(&mut plan, d, current.as_deref(), &threads);
+    }
+    if plan.is_empty() {
+        return Ok(());
+    }
+    let now = ctx.now();
+    ctx.store.write(|tx| apply_doc_plan(tx, row.id, &plan, now))
+}
+
+#[derive(Default)]
+pub(crate) struct DocPlan {
+    /// (thread n, new at, outdated)
+    threads: Vec<(i64, Option<i64>, bool)>,
+    /// (path, new text, hash)
+    docs: Vec<(String, String, String)>,
+}
+
+impl DocPlan {
+    fn is_empty(&self) -> bool {
+        self.threads.is_empty() && self.docs.is_empty()
+    }
+}
+
+pub(crate) fn plan_doc(plan: &mut DocPlan, d: &viewed::DocRow, current: Option<&str>, threads: &[ThreadRow]) {
+    let on_file = threads.iter().filter(|t| t.path.as_deref() == Some(d.path.as_str()));
+    let Some(new) = current else {
+        for t in on_file {
+            if !t.outdated && matches!(t.anchor, AnchorKind::Text | AnchorKind::File) {
+                plan.threads.push((t.n, t.at, true));
+            }
+        }
+        return;
+    };
+    let hash = text::sha256_hex(new.as_bytes());
+    for t in on_file {
+        match t.anchor {
+            AnchorKind::File if t.outdated => plan.threads.push((t.n, None, false)),
+            AnchorKind::Text if hash != d.hash || t.outdated => {
+                let (Some(at), Some(q)) = (t.at, t.quote.as_deref()) else { continue };
+                match anchor::relocate(&d.text, new, at as usize, q) {
+                    Some(a) if a as i64 != at || t.outdated => plan.threads.push((t.n, Some(a as i64), false)),
+                    Some(_) => {}
+                    None if !t.outdated => plan.threads.push((t.n, Some(at), true)),
+                    None => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    if hash != d.hash {
+        plan.docs.push((d.path.clone(), new.to_string(), hash));
+    }
+}
+
+pub(crate) fn apply_doc_plan(tx: &Connection, review: i64, plan: &DocPlan, now: i64) -> Result<()> {
+    for (n, at, outdated) in &plan.threads {
+        tx.execute(
+            "UPDATE thread SET at = coalesce(?3, at), outdated = ?4, updated_at = ?5 WHERE review_id = ?1 AND n = ?2",
+            params![review, n, at, *outdated as i64, now],
+        )
+        .map_err(sql_err)?;
+        insert_event(tx, review, EventKind::ThreadUpdated, Some(*n), now)?;
+    }
+    for (path, txt, hash) in &plan.docs {
+        tx.execute(
+            "UPDATE document SET text = ?3, hash = ?4 WHERE review_id = ?1 AND path = ?2",
+            params![review, path, txt, hash],
+        )
+        .map_err(sql_err)?;
+    }
+    if !plan.threads.is_empty() {
+        touch_review(tx, review, now)?;
+    }
+    Ok(())
+}
+
+/// What happens to one thread on a commit that left the review.
+enum Move {
+    To { sha: String, lines: Option<(u32, u32)> },
+    Outdated,
+}
+
+fn refresh_git(ctx: &mut Ctx, row: &ReviewRow) -> Result<()> {
+    let root = PathBuf::from(&row.root);
+    let (Some(base), Some(head)) = (row.base.clone(), row.head.clone()) else {
+        return Ok(());
+    };
+    let new = ctx.git.commits(&root, &base, &head)?;
+    let old = commit_rows(ctx.store.conn(), row.id)?;
+    if new.iter().map(|c| &c.sha).eq(old.iter().map(|c| &c.sha)) {
+        return Ok(());
+    }
+    let old_by_sha: HashMap<&str, &CommitRow> = old.iter().map(|c| (c.sha.as_str(), c)).collect();
+    let unknown: Vec<String> = new.iter().filter(|c| !old_by_sha.contains_key(c.sha.as_str())).map(|c| c.sha.clone()).collect();
+    let fresh_pids = ctx.git.patch_ids(&root, &unknown)?;
+    let new_rows: Vec<CommitRow> = new
+        .iter()
+        .enumerate()
+        .map(|(i, c)| CommitRow {
+            sha: c.sha.clone(),
+            patch_id: old_by_sha.get(c.sha.as_str()).map(|o| o.patch_id.clone()).unwrap_or_else(|| {
+                unknown.iter().position(|u| *u == c.sha).map(|j| fresh_pids[j].clone()).unwrap_or_default()
+            }),
+            position: i as i64,
+            subject: c.subject.clone(),
+        })
+        .collect();
+    let new_shas: HashSet<&str> = new_rows.iter().map(|c| c.sha.as_str()).collect();
+    let added: Vec<&CommitRow> = new_rows.iter().filter(|c| !old_by_sha.contains_key(c.sha.as_str())).collect();
+    let gone: Vec<&CommitRow> = old.iter().filter(|c| !new_shas.contains(c.sha.as_str())).collect();
+
+    let threads = load_threads(ctx.store.conn(), row.id, None)?;
+    let mut diffs: HashMap<String, Vec<FileDiff>> = HashMap::new();
+    let mut moves: Vec<(i64, Move)> = Vec::new();
+    // (old sha, Some(new sha)) moves marks; (old sha, None) deletes them.
+    let mut mark_moves: Vec<(String, Option<String>)> = Vec::new();
+    for g in &gone {
+        let by_patch = added.iter().find(|a| !g.patch_id.is_empty() && a.patch_id == g.patch_id);
+        let candidate = by_patch
+            .or_else(|| added.iter().find(|a| a.subject == g.subject))
+            .or_else(|| added.iter().find(|a| a.position == g.position));
+        mark_moves.push((g.sha.clone(), by_patch.map(|c| c.sha.clone())));
+        for t in threads.iter().filter(|t| t.sha.as_deref() == Some(g.sha.as_str())) {
+            let Some(c) = candidate else {
+                if !t.outdated {
+                    moves.push((t.n, Move::Outdated));
+                }
+                continue;
+            };
+            if !diffs.contains_key(&c.sha) {
+                diffs.insert(c.sha.clone(), ctx.git.commit_diff(&root, &c.sha)?);
+            }
+            let file = t.path.as_deref().and_then(|p| diffs[&c.sha].iter().find(|f| f.path == p));
+            let m = match (t.anchor, file) {
+                (AnchorKind::Lines, Some(f)) => {
+                    let side = t.side.unwrap_or(Side::New);
+                    let near = t.line_start.unwrap_or(1) as u32;
+                    match t.quote.as_deref().and_then(|q| diff::find_lines(f, side, q, near)) {
+                        Some(lines) => Move::To { sha: c.sha.clone(), lines: Some(lines) },
+                        None => Move::Outdated,
+                    }
+                }
+                (AnchorKind::File, Some(_)) => Move::To { sha: c.sha.clone(), lines: None },
+                _ => Move::Outdated,
+            };
+            if matches!(m, Move::Outdated) && t.outdated {
+                continue;
+            }
+            moves.push((t.n, m));
+        }
+    }
+    let now = ctx.now();
+    let id = row.id;
+    ctx.store.write(|tx| {
+        tx.execute("DELETE FROM \"commit\" WHERE review_id = ?1", [id]).map_err(sql_err)?;
+        for c in &new_rows {
+            tx.execute(
+                "INSERT INTO \"commit\" (review_id, sha, patch_id, position, subject) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id, c.sha, c.patch_id, c.position, c.subject],
+            )
+            .map_err(sql_err)?;
+        }
+        insert_event(tx, id, EventKind::ReviewUpdated, None, now)?;
+        for (n, m) in &moves {
+            match m {
+                Move::To { sha, lines } => tx.execute(
+                    "UPDATE thread SET sha = ?3, line_start = coalesce(?4, line_start), line_end = coalesce(?5, line_end), \
+                     outdated = 0, updated_at = ?6 WHERE review_id = ?1 AND n = ?2",
+                    params![id, n, sha, lines.map(|l| l.0), lines.map(|l| l.1), now],
+                ),
+                Move::Outdated => tx.execute(
+                    "UPDATE thread SET outdated = 1, updated_at = ?3 WHERE review_id = ?1 AND n = ?2",
+                    params![id, n, now],
+                ),
+            }
+            .map_err(sql_err)?;
+            insert_event(tx, id, EventKind::ThreadUpdated, Some(*n), now)?;
+        }
+        let mut marks_changed = 0;
+        for (from, to) in &mark_moves {
+            marks_changed += match to {
+                Some(to) => tx.execute("UPDATE viewed SET sha = ?3 WHERE review_id = ?1 AND sha = ?2", params![id, from, to]),
+                None => tx.execute("DELETE FROM viewed WHERE review_id = ?1 AND sha = ?2", params![id, from]),
+            }
+            .map_err(sql_err)?;
+        }
+        if marks_changed > 0 {
+            insert_event(tx, id, EventKind::ViewedChanged, None, now)?;
+        }
+        touch_review(tx, id, now)
+    })
+}
+
+// ---------- lifecycle ----------
+
+pub fn close(ctx: &mut Ctx, row: &ReviewRow, state: CloseState) -> Result<ReviewOne> {
+    ctx.require_reviewer("review close")?;
+    row.require_active()?;
+    let now = ctx.now();
+    let id = row.id;
+    ctx.store.write(|tx| {
+        tx.execute(
+            "UPDATE review SET state = ?2, closed_at = ?3, updated_at = ?3 WHERE id = ?1",
+            params![id, ReviewState::from(state).as_str(), now],
+        )
+        .map_err(sql_err)?;
+        tx.execute("DELETE FROM event WHERE review_id = ?1", [id]).map_err(sql_err)?;
+        insert_event(tx, id, EventKind::ReviewClosed, None, now)?;
+        Ok(())
+    })?;
+    one(ctx, id)
+}
+
+fn one(ctx: &Ctx, id: i64) -> Result<ReviewOne> {
+    let row = load_review(ctx.store.conn(), id)?;
+    Ok(ReviewOne { review: payload(ctx, &row)? })
+}
+
+pub fn reopen(ctx: &mut Ctx, row: &ReviewRow) -> Result<ReviewOne> {
+    ctx.require_reviewer("review reopen")?;
+    if row.state == ReviewState::Active {
+        return Err(TrvError::conflict(format!("{} is already active", row.rv())));
+    }
+    let now = ctx.now();
+    let id = row.id;
+    ctx.store.write(|tx| {
+        tx.execute("UPDATE review SET state = 'active', closed_at = NULL, updated_at = ?2 WHERE id = ?1", params![id, now])
+            .map_err(sql_err)?;
+        insert_event(tx, id, EventKind::ReviewUpdated, None, now)?;
+        Ok(())
+    })?;
+    one(ctx, id)
+}
+
+pub fn pin(ctx: &mut Ctx, row: &ReviewRow, command: Option<String>) -> Result<ReviewOne> {
+    row.require_active()?;
+    if command.as_deref().is_some_and(|c| c.trim().is_empty()) {
+        return Err(TrvError::invalid("--command is empty").hint(format!("Run `trv review pin {} --clear` to remove the pin.", row.rv())));
+    }
+    let now = ctx.now();
+    let id = row.id;
+    ctx.store.write(|tx| {
+        tx.execute("UPDATE review SET agent_command = ?2, updated_at = ?3 WHERE id = ?1", params![id, command, now])
+            .map_err(sql_err)?;
+        insert_event(tx, id, EventKind::ReviewUpdated, None, now)?;
+        Ok(())
+    })?;
+    one(ctx, id)
+}
+
+pub fn rm(ctx: &mut Ctx, row: &ReviewRow, dry_run: bool) -> Result<ReviewRemoved> {
+    ctx.require_reviewer("review rm")?;
+    let pointer = row.pointer(ctx.data());
+    let pointer_s = pointer.exists().then(|| pointer.to_string_lossy().into_owned());
+    if !dry_run {
+        let id = row.id;
+        ctx.store.write(|tx| tx.execute("DELETE FROM review WHERE id = ?1", [id]).map(|_| ()).map_err(sql_err))?;
+        remove_pointer(&pointer);
+    }
+    Ok(ReviewRemoved { id: row.rv(), dry_run, pointer: pointer_s })
+}
+
+fn remove_pointer(p: &Path) {
+    if std::fs::remove_file(p).is_ok()
+        && let Some(dir) = p.parent()
+    {
+        // Leaves the folder if other pointers remain.
+        let _ = std::fs::remove_dir(dir);
+    }
+}
+
+pub fn open(ctx: &mut Ctx, row: &ReviewRow) -> Result<ReviewOpened> {
+    let pointer = row.pointer(ctx.data());
+    let recreated = !pointer.exists();
+    if recreated {
+        if row.orphaned() {
+            return Err(TrvError::conflict(format!("{} is orphaned: {} no longer exists", row.rv(), row.root)));
+        }
+        if row.repo.is_some() {
+            ctx.git.exclude_pointer_dir(Path::new(&row.root))?;
+        }
+        write_pointer(ctx, row)?;
+        ctx.notes.push(format!("pointer file was missing; wrote {}", pointer.display()));
+    }
+    let p = pointer.to_string_lossy().into_owned();
+    let out = crate::exec::run("tern", &["open", &p], None, None, ctx.git.timeout)?;
+    if !out.success {
+        return Err(TrvError::internal(format!("tern open failed: {}", out.stderr_str())));
+    }
+    Ok(ReviewOpened { review: row.rv(), pointer: p, recreated })
+}
+
+pub fn parse_keep(raw: &str) -> Result<u32> {
+    let n = raw.strip_suffix('d').unwrap_or(raw);
+    n.parse::<u32>()
+        .ok()
+        .filter(|d| (1..=3650).contains(d))
+        .ok_or_else(|| TrvError::invalid(format!("--keep expects days like 30d (1 to 3650), got '{raw}'")))
+}
+
+pub fn prune(ctx: &mut Ctx, keep_days: u32, dry_run: bool) -> Result<Pruned> {
+    ctx.require_reviewer("prune")?;
+    let cutoff = ctx.now() - keep_days as i64 * 86_400_000;
+    let rows = load_reviews(ctx.store.conn(), "ORDER BY id", &[])?;
+    let mut removed = Vec::new();
+    let mut pointers = Vec::new();
+    for r in rows {
+        let reason = if r.state != ReviewState::Active && r.closed_at.is_some_and(|c| c < cutoff) {
+            PruneReason::Finished
+        } else if r.orphaned() && r.updated_at < cutoff {
+            PruneReason::Orphaned
+        } else {
+            continue;
+        };
+        pointers.push(r.pointer(ctx.data()));
+        removed.push((r.id, PrunedReview { id: r.rv(), reason }));
+    }
+    if !dry_run && !removed.is_empty() {
+        ctx.store.write(|tx| {
+            for (id, _) in &removed {
+                tx.execute("DELETE FROM review WHERE id = ?1", [id]).map_err(sql_err)?;
+            }
+            Ok(())
+        })?;
+        for p in &pointers {
+            remove_pointer(p);
+        }
+        ctx.store.incremental_vacuum()?;
+    }
+    Ok(Pruned { dry_run, keep_days, removed: removed.into_iter().map(|(_, p)| p).collect() })
+}

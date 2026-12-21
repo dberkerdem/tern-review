@@ -1,14 +1,18 @@
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
-}
+//! The public contract of `trv`: exit codes, error kinds, enums, payloads,
+//! the settings catalog and the `watch` line format. Only this crate knows
+//! exit numbers.
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+mod enums;
+mod error;
+mod payload;
+mod settings;
+mod time;
 
-    #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
-    }
-}
+pub use enums::*;
+pub use error::*;
+pub use payload::*;
+pub use settings::*;
+pub use time::rfc3339;
+
+/// Bumped on any breaking change of payloads, commands or exit codes.
+pub const CONTRACT_VERSION: u32 = 1;
