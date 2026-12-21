@@ -13,6 +13,33 @@ flowchart LR
     Agent -->|reply: fixed / pushback / question| DB
 ```
 
+## Install
+
+Needs Tern, `git`, and (to build from source) a Rust toolchain.
+
+1. **The `trv` CLI.** Download the archive for your system from the releases page and put `trv` on your `PATH`, or build it:
+
+   ```sh
+   cargo install --locked --git https://github.com/OWNER/tern-review trv-cli
+   ```
+
+2. **The Tern plugin.**
+
+   ```sh
+   tern plugin install github.com/OWNER/tern-review/plugin
+   ```
+
+   The plugin finds `trv` through your login shell's `PATH`. If it cannot, write `{"cli_path": "/full/path/to/trv"}` to `kv.json` in the plugin's data folder (macOS: `~/Library/Application Support/Tern/plugin-data/tern-review/`).
+
+3. **The agent skill.** Put it where your coding agent reads skills, for example:
+
+   ```sh
+   mkdir -p ~/.agents/skills/tern-review
+   trv skill print --text > ~/.agents/skills/tern-review/SKILL.md
+   ```
+
+Check it works: `trv review create --doc README.md` in any git repo, then `trv review open`.
+
 ## What it does
 
 ### Two kinds of review

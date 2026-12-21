@@ -1,0 +1,35 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  cli:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: cli
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, llvm-tools-preview
+      - uses: taiki-e/install-action@cargo-llvm-cov
+      - run: git config --global user.email ci@example.com && git config --global user.name ci
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: scripts/check-rules.sh
+      - run: cargo llvm-cov --workspace --summary-only
+
+  plugin:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install luau
+        run: |
+          curl -fsSL -o luau.zip https://github.com/luau-lang/luau/releases/latest/download/luau-ubuntu.zip
+          unzip -q luau.zip -d "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      # Type checks need Tern's definitions (`tern plugin types`), so CI runs the unit tests only.
+      - run: luau plugin/tests/model_test.luau
