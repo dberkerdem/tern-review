@@ -72,6 +72,11 @@ impl Env {
             .env("GIT_AUTHOR_EMAIL", "t@example.com")
             .env("GIT_COMMITTER_NAME", "t")
             .env("GIT_COMMITTER_EMAIL", "t@example.com");
+        for (k, v) in std::env::vars() {
+            if k.starts_with("LLVM_PROFILE") || k.starts_with("CARGO_LLVM_COV") {
+                c.env(k, v);
+            }
+        }
         if let Some(ms) = self.now_ms {
             c.env("TRV_TEST_NOW_MS", ms.to_string());
         }
@@ -168,6 +173,85 @@ impl Env {
         std::fs::write(dir.join(file), text).unwrap();
         let out = self.trv_at(dir, &["review", "create", "--doc", file]).ok();
         out["id"].as_str().unwrap().to_string()
+    }
+}
+
+/// A running `trv watch` with line access to its stdout.
+pub struct Watcher {
+    pub child: std::process::Child,
+    stdin: Option<std::process::ChildStdin>,
+    lines: std::sync::mpsc::Receiver<String>,
+}
+
+impl Env {
+    pub fn watch(&self) -> Watcher {
+        let mut c = self.cmd(&self.cwd);
+        c.arg("watch").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
+        let mut child = c.spawn().expect("spawn watch");
+        let stdout = child.stdout.take().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            for l in std::io::BufReader::new(stdout).lines() {
+                match l {
+                    Ok(l) => {
+                        if tx.send(l).is_err() {
+                            return;
+                        }
+                    }
+                    Err(_) => return,
+                }
+            }
+        });
+        Watcher { stdin: child.stdin.take(), child, lines: rx }
+    }
+}
+
+impl Watcher {
+    pub fn send(&mut self, line: &str) {
+        let s = self.stdin.as_mut().expect("stdin open");
+        writeln!(s, "{line}").unwrap();
+        s.flush().unwrap();
+    }
+
+    /// Next line within `timeout`, parsed as JSON.
+    pub fn next(&self, timeout: std::time::Duration) -> Option<Value> {
+        self.lines.recv_timeout(timeout).ok().map(|l| serde_json::from_str(&l).unwrap_or_else(|e| panic!("bad watch line {l}: {e}")))
+    }
+
+    /// Reads lines until `pred` matches one, or panics after `timeout`.
+    #[track_caller]
+    pub fn wait_for(&self, timeout: std::time::Duration, pred: impl Fn(&Value) -> bool) -> (Value, Vec<Value>) {
+        let deadline = std::time::Instant::now() + timeout;
+        let mut seen = Vec::new();
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match self.next(left) {
+                Some(v) if pred(&v) => return (v, seen),
+                Some(v) => seen.push(v),
+                None => panic!("no matching watch line within {timeout:?}; saw {seen:#?}"),
+            }
+        }
+    }
+
+    /// Collects lines until none arrive for `quiet`.
+    pub fn drain(&self, quiet: std::time::Duration) -> Vec<Value> {
+        let mut v = Vec::new();
+        while let Some(l) = self.next(quiet) {
+            v.push(l);
+        }
+        v
+    }
+
+    pub fn close_stdin(&mut self) {
+        self.stdin.take();
+    }
+}
+
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 

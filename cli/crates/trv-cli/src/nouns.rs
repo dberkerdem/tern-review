@@ -204,6 +204,7 @@ pub struct AnchorArgs {
 }
 
 #[derive(Subcommand, Debug)]
+#[allow(clippy::large_enum_variant)] // parsed once per process
 pub enum ThreadVerb {
     /// Open a thread. Reviewer threads start as drafts; agent threads are open at once.
     Add {

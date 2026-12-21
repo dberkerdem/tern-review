@@ -300,6 +300,7 @@ Always JSON, exit `0`, no side effects, needs no checkout. Generated from the cl
 
 - Text goes in `--body TEXT` or `--body-file PATH` (`-` = stdin). The plugin always uses `--body-file -`, so no text is ever an argv word.
 - Anchors are typed flags (`--file`, `--quote`, `--occurrence`, `--range A-B`, `--sha`, `--side`, `--lines A-B`), never free-form strings to parse. For `doc` reviews, `--range A-B` is half-open `[A, B)` in UTF-8 bytes of the **normalized** file text (`\r\n` turned into `\n`, BOM dropped; the same text `review show` blocks use): the CLI reads the quote from that span, checks it, and stores `quote` plus its occurrence (when only a caret line is given, the plugin passes that line's byte range). `A` and `B` must be on character boundaries with `A < B <= length`, and a quote of only whitespace is rejected (exit `2`). `--occurrence K` is 1-based.
+- A `doc` text anchor is read from the file as it is now. When the file changed since the last refresh, `thread add` re-anchors that file's threads in the same write first, so every offset refers to the same text.
 - `thread add` accepts `--key K` (idempotent upsert: same key with same content is a no-op; same key with different content updates the thread while it has no replies, else exit `5`) and optional `--source NAME` (agent name).
 - `thread list` accepts filters: `--author reviewer|agent`, `--waiting`, `--status draft|open|resolved`, `--severity question|nit|blocking`.
 - Enums are clap value enums bound to the contract enums.

@@ -517,13 +517,53 @@ fn prune_uses_the_clock_and_dry_run_changes_nothing() {
     env.now_ms = Some(t0 + 31 * day);
     let before = env.db_state();
     let d = env.trv(&["--as", "reviewer", "prune", "--dry-run"]).ok();
-    assert_eq!(ids(&d, "removed"), [old.clone()]);
+    assert_eq!(ids(&d, "removed"), std::slice::from_ref(&old));
     assert_eq!(before, env.db_state());
     let p = env.trv(&["--as", "reviewer", "prune", "--keep", "5d"]).ok();
     assert_eq!(ids(&p, "removed"), [old.clone(), fresh.clone()]);
     env.trv(&["review", "show", &active]).ok();
     env.trv(&["review", "show", &old]).fails(4);
     env.trv(&["--as", "reviewer", "prune", "--keep", "0d"]).fails(2);
+}
+
+// ---------- external programs, text output ----------
+
+#[cfg(unix)]
+#[test]
+fn a_hung_git_is_killed_and_exits_3() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut env = Env::new();
+    let bin = env.root().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let pidfile = env.root().join("child.pid");
+    let script = bin.join("git");
+    std::fs::write(&script, format!("#!/bin/sh\nsleep 30 &\necho $! > '{}'\nwait\n", pidfile.display())).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    env.extra_env.push(("PATH".into(), format!("{}:/usr/bin:/bin", bin.display())));
+    env.extra_env.push(("TRV_LIMITS_EXEC_TIMEOUT_MS".into(), "300".into()));
+    let t = std::time::Instant::now();
+    let e = env.trv(&["review", "create", "--base", "main"]).fails(3);
+    assert!(t.elapsed() < std::time::Duration::from_secs(5));
+    assert!(e["hint"].as_str().unwrap().contains("limits.exec_timeout_ms"));
+    let pid = std::fs::read_to_string(&pidfile).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let alive = std::process::Command::new("kill").args(["-0", pid.trim()]).status().unwrap().success();
+    assert!(!alive, "the whole process group was killed");
+}
+
+#[test]
+fn text_mode_prints_lists_as_rows() {
+    let env = Env::new();
+    let repo = env.repo("r");
+    let rv = env.doc_review(&repo, "a.md", "one two\n");
+    env.trv(&["thread", "add", &rv, "--quote", "two", "--severity", "blocking", "--body", "first line\nsecond"]).ok();
+    let t = env.trv(&["--text", "thread", "list", &rv]);
+    assert_eq!(t.code, 0);
+    let rows: Vec<&str> = t.stdout.lines().filter(|l| l.starts_with("c1")).collect();
+    assert_eq!(rows.len(), 1, "{}", t.stdout);
+    assert!(rows[0].contains("blocking") && rows[0].contains("a.md@4") && rows[0].ends_with("first line"), "{}", rows[0]);
+    let q = env.trv(&["--quiet", "thread", "add", &rv, "--body", "x"]);
+    assert_eq!((q.code, q.stdout.as_str()), (0, ""));
 }
 
 // ---------- review open ----------
