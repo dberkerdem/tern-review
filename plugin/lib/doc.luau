@@ -7,6 +7,7 @@ local model = require("./model")
 local trv = require("./trv")
 local shared = require("./shared")
 local act = require("./act")
+local ui_kit = require("./ui_kit")
 
 local ui = tern.ui
 
@@ -20,6 +21,7 @@ type Compose = {
 	from: number?,
 	to: number?,
 	block: string?, -- node key of the block it sits under
+	severity: string?,
 	text: string,
 }
 
@@ -36,12 +38,17 @@ export type State = {
 	again: boolean,
 	first: boolean,
 	sel: string?,
+	active_path: string?,
 	open: { [string]: boolean },
 	all_collapsed: boolean,
 	filter: model.Filter,
+	sidebar: boolean,
+	split_sizes: { number },
+	open_dirs: { [string]: boolean },
 	help: boolean,
 	compose: Compose?,
 	ask: { status: string, msg: string? }?,
+	last_ask_thread: string?,
 	waiting_agent: boolean,
 	notes_sig: string?,
 	reveal: string?,
@@ -89,6 +96,18 @@ local function read_only(s: State): boolean
 	return s.data ~= nil and s.data.review.state ~= "active"
 end
 
+local function has_sidebar(s: State): boolean
+	return s.data ~= nil and s.data.documents ~= nil and #s.data.documents > 1 and s.sidebar
+end
+
+local function body_prefix(s: State): string
+	return if has_sidebar(s) then "main.split.body" else "main.body"
+end
+
+local function doc_node_prefix(s: State, di: number): string
+	return body_prefix(s) .. ".d" .. tostring(di)
+end
+
 -- Whether a card shows collapsed: resolved threads start folded; `x` flips one.
 local function collapsed(s: State, t: model.Thread): boolean
 	local o = s.open[t.id]
@@ -99,6 +118,34 @@ local function collapsed(s: State, t: model.Thread): boolean
 		return true
 	end
 	return t.status == "resolved"
+end
+
+local function filter_counts(s: State): { all: number, open: number, agent: number, blocking: number }
+	local counts = { all = 0, open = 0, agent = 0, blocking = 0 }
+	for _, t in threads(s) do
+		counts.all += 1
+		if t.status ~= "resolved" then
+			counts.open += 1
+		end
+		if t.author == "agent" then
+			counts.agent += 1
+		end
+		if t.severity == "blocking" then
+			counts.blocking += 1
+		end
+	end
+	return counts
+end
+
+local function ensure_open_dirs(nodes: { model.TreeFolder }, open_dirs: { [string]: boolean })
+	for _, n in nodes do
+		if n.is_dir then
+			if open_dirs[n.path] == nil then
+				open_dirs[n.path] = true
+			end
+			ensure_open_dirs(n.children, open_dirs)
+		end
+	end
 end
 
 -- ---------- loading ----------
@@ -151,7 +198,7 @@ load = function(s: State)
 			for _, d in out.documents do
 				local p = shared.take_pending(out.review.root .. "/" .. d.path)
 				if p then
-					s.compose = { kind = "new", path = d.path, from = p.from, to = p.to, text = "" }
+					s.compose = { kind = "new", path = d.path, from = p.from, to = p.to, severity = "question", text = "" }
 					break
 				end
 			end
@@ -182,7 +229,8 @@ function M.notes(s: State): { any }
 		if a.kind == "text" and a.block and a.at and a.quote and not t.outdated and model.visible(t, s.filter) then
 			local di = doc_index(s, a.path)
 			local d = di and s.data.documents[di]
-			if d then
+			if d and di then
+				local prefix = doc_node_prefix(s, di)
 				for _, b in d.blocks do
 					if b.id == a.block then
 						local from = a.at - b.from
@@ -190,7 +238,7 @@ function M.notes(s: State): { any }
 						if from >= 0 and to > from then
 							table.insert(out, {
 								id = t.id,
-								ranges = { { node = "main.d" .. tostring(di) .. "." .. b.id, from = b.offset + from, to = b.offset + to, of = "source" } },
+								ranges = { { node = prefix .. "." .. b.id, from = b.offset + from, to = b.offset + to, of = "source" } },
 								look = if t.author == "agent" then "underline" else "highlight",
 								tone = model.tone(t, colors),
 								muted = t.status == "draft",
@@ -212,6 +260,9 @@ end
 local function select(s: State, id: string?, reveal: boolean?)
 	s.sel = id
 	local t = find(s, id)
+	if t and t.anchor.path then
+		s.active_path = t.anchor.path
+	end
 	if t and t.unread > 0 and s.rv and not read_only(s) then
 		trv.run({ "thread", "seen", s.rv, t.id }, nil, function() end)
 	end
@@ -224,6 +275,9 @@ local function current_path(s: State): string?
 	local t = find(s, s.sel)
 	if t and t.anchor.path then
 		return t.anchor.path
+	end
+	if s.active_path and doc_index(s, s.active_path) then
+		return s.active_path
 	end
 	if s.data and s.data.documents and s.data.documents[1] then
 		return s.data.documents[1].path
@@ -282,6 +336,10 @@ local function save_compose(s: State)
 				table.insert(args, "--range")
 				table.insert(args, tostring(c.from) .. "-" .. tostring(c.to))
 			end
+			if c.severity then
+				table.insert(args, "--severity")
+				table.insert(args, c.severity)
+			end
 			table.insert(args, "--body-file")
 			table.insert(args, "-")
 			write(s, args, c.text, function(out)
@@ -310,7 +368,7 @@ local function new_comment(s: State, path: string?, from: number?, to: number?, 
 	if read_only(s) then
 		return
 	end
-	s.compose = { kind = "new", path = path, from = from, to = to, block = block, text = "" }
+	s.compose = { kind = "new", path = path, from = from, to = to, block = block, severity = "question", text = "" }
 end
 
 -- `c` with nothing selected: the selected thread's block.
@@ -335,7 +393,7 @@ end
 local function apply_selection(s: State, ranges: { any }?)
 	if ranges and s.data and s.data.documents then
 		for _, r in ranges do
-			local di, bid = string.match(r.node or "", "^main%.d(%d+)%.(b%d+)$")
+			local di, bid = string.match(r.node or "", "%.d(%d+)%.(b%d+)$")
 			local d = di and s.data.documents[tonumber(di) :: number]
 			if d and r.of == "source" then
 				for _, b in d.blocks do
@@ -365,6 +423,7 @@ local function ask(s: State, thread: string?)
 	local rv = s.rv :: string
 	local review = s.data.review
 	local id = shared.mint_ask(s.cx.pane)
+	s.last_ask_thread = thread
 	s.ask = { status = "sending", msg = if thread then "asking about " .. thread else "sending round" }
 	local args = { "round", "send", rv }
 	local t = find(s, thread)
@@ -410,11 +469,23 @@ local function delete_draft(s: State)
 	write(s, { "draft", "rm", s.rv, last.id })
 end
 
+local function toggle_file_viewed(s: State, path: string?)
+	if not s.rv or not s.data or read_only(s) or not path then
+		return
+	end
+	local di = doc_index(s, path)
+	if not di then
+		return
+	end
+	local on = s.data.documents[di].viewed
+	write(s, { "viewed", if on then "unset" else "set", s.rv, "--file", path })
+end
+
 local function verb(s: State, name: string, id: string?)
 	local t = find(s, id or s.sel)
 	if name == "select" then
 		select(s, id, false)
-	elseif name == "reply" then
+	elseif name == "reply" or name == "edit" then
 		select(s, id, false)
 		start_reply(s)
 	elseif name == "resolve" and t and s.rv then
@@ -439,7 +510,7 @@ local function verb(s: State, name: string, id: string?)
 	elseif name == "copy" and t and s.rv then
 		s.cx:copy(s.rv .. "#" .. t.id)
 		s.cx:toast("success", "Copied " .. s.rv .. "#" .. t.id)
-	elseif name == "toggle" and t then
+	elseif (name == "toggle" or name == "collapse") and t then
 		s.open[t.id] = collapsed(s, t)
 	elseif name == "send" then
 		ask(s, nil)
@@ -447,6 +518,7 @@ local function verb(s: State, name: string, id: string?)
 		M.viewed(s, false)
 	elseif name == "filter" then
 		s.filter = model.next_filter(s.filter)
+		sync_notes(s)
 	elseif name == "help" then
 		s.help = not s.help
 	elseif name == "agent_next" or name == "agent_prev" then
@@ -468,13 +540,7 @@ function M.viewed(s: State, all: boolean)
 		write(s, { "viewed", "set", s.rv, "--all" })
 		return
 	end
-	local path = current_path(s)
-	local di = doc_index(s, path)
-	if not path or not di then
-		return
-	end
-	local on = s.data.documents[di].viewed
-	write(s, { "viewed", if on then "unset" else "set", s.rv, "--file", path })
+	toggle_file_viewed(s, current_path(s))
 end
 
 -- ---------- keys ----------
@@ -497,6 +563,7 @@ local function step_file(s: State, dir: number)
 	local cur = doc_index(s, current_path(s)) or 1
 	local next_i = ((cur - 1 + dir) % n) + 1
 	local path = s.data.documents[next_i].path
+	s.active_path = path
 	for _, t in ordered(s) do
 		if t.anchor.path == path and model.visible(t, s.filter) then
 			select(s, t.id, true)
@@ -508,6 +575,10 @@ local function step_file(s: State, dir: number)
 end
 
 local function key(s: State, k: Key, cx: BlockCx): boolean?
+	if s.compose and s.compose.kind == "new" and (k.ctrl or k.alt) and k.name == "t" then
+		s.compose.severity = model.next_severity(s.compose.severity or "question")
+		return true
+	end
 	if k.ctrl or k.meta then
 		return false
 	end
@@ -605,213 +676,169 @@ end
 -- Node id of the compose field, for the `focus` op.
 local function compose_node_id(s: State): string
 	local c = s.compose :: Compose
-	if c.kind ~= "new" then
-		local t = find(s, c.thread)
-		if t and t.anchor.kind == "review" then
-			return "main.top.t-" .. t.id .. ".field"
-		end
-		local di = t and doc_index(s, t.anchor.path)
-		return "main.d" .. tostring(di or 1) .. ".t-" .. tostring(c.thread) .. ".field"
-	end
 	if not s.data then
 		return "main.pending.field"
 	end
+	if c.kind ~= "new" then
+		local t = find(s, c.thread)
+		if t and t.anchor.kind == "review" then
+			return body_prefix(s) .. ".top.t-" .. t.id .. ".compose.field"
+		end
+		local di = t and doc_index(s, t.anchor.path)
+		return doc_node_prefix(s, di or 1) .. ".t-" .. tostring(c.thread) .. ".compose.field"
+	end
 	local di = doc_index(s, c.path)
 	if not di then
-		return "main.top.pending.field"
+		return body_prefix(s) .. ".top.pending.field"
 	end
-	return "main.d" .. tostring(di) .. ".pending.field"
+	return doc_node_prefix(s, di) .. ".pending.field"
 end
 
 -- ---------- view ----------
 
-local function button(label: string, action: string, tone: string?): Node
-	return ui.button(label, { size = "sm", variant = "quiet", tone = tone, actions = { click = action } })
-end
-
-local function editor(s: State): Node
-	local c = s.compose :: Compose
-	local place = if c.kind == "new" then "New comment" else "Reply"
-	return ui.node("editor", {
-		key = "field",
+local function new_composer(c: Compose): Node
+	local what = if c.from then "selected text" elseif c.path then c.path else "review"
+	return ui_kit.composer_card({
+		title = "New comment",
+		anchor_label = what,
 		text = c.text,
-		placeholder = place .. ": Enter saves a draft, ⇧Enter adds a line, Esc leaves",
+		severity = c.severity or "question",
+		show_severity = true,
+		key = "pending",
 	})
 end
 
-local function message_node(m: model.Message, i: number): Node
-	local who = if m.author == "agent" then (if m.outcome then "agent (" .. m.outcome .. ")" else "agent") else (if m.draft then "you (draft)" else "you")
-	local tone = if m.author == "agent" then "accent" else (if m.draft then "muted" else nil)
-	local head = ui.text({ ui.span(who, "strong" .. (if tone then " " .. tone else "")) })
-	local body = ui.md(m.body, { run = false })
-	local n = ui.col({ head, body })
-	local p: { [string]: any } = n.p or {}
-	p.key = "m" .. tostring(i)
-	p.gap = "xs"
-	n.p = p
-	return n
-end
-
-local function card(s: State, t: model.Thread, colors: { [string]: string }): Node
-	local tone = model.tone(t, colors)
-	local head = {
-		ui.span(t.id, "strong"),
-		ui.span(" · " .. t.severity, tone),
-		ui.span(" · " .. (if t.author == "agent" then "agent" else "you")),
-		ui.span(" · " .. t.status, "muted"),
+local function file_header(d: any, thread_count: number, ro: boolean): Node
+	local left: { Node } = {
+		ui.node("icon", { name = if d.media then "file-image" else "markdown", tone = "muted" }),
+		ui.text({ ui.span(d.path, "mono strong") }),
 	}
-	if t.outdated then
-		table.insert(head, ui.span(" · outdated", "warning"))
+	if thread_count > 0 then
+		table.insert(left, ui.badge(tostring(thread_count), "neutral"))
 	end
-	if t.waiting then
-		table.insert(head, ui.span(" · waiting for agent", "muted"))
+	local right: { Node } = {}
+	if not ro then
+		table.insert(right, ui.button("Comment", {
+			icon = "message", size = "sm", variant = "quiet", actions = { click = "file_comment=" .. d.path },
+		}))
 	end
-	if t.unread > 0 then
-		table.insert(head, ui.span(" · " .. tostring(t.unread) .. " new", "accent"))
+	table.insert(right, ui.button("Open", {
+		icon = "open", size = "sm", variant = "quiet", actions = { click = "open_file=" .. d.path },
+	}))
+	if not ro then
+		table.insert(right, ui.button("Viewed", {
+			icon = "check", size = "sm", variant = "quiet", on = d.viewed == true, actions = { click = "toggle_viewed=" .. d.path },
+		}))
+	elseif d.viewed then
+		table.insert(right, ui.badge("Viewed", "success"))
 	end
-	local is_collapsed = collapsed(s, t)
-	local children: { Node } = {}
-	if is_collapsed then
-		children = { ui.text({ ui.span(model.summary(t), "muted") }) }
-	else
-		if t.outdated and t.anchor.quote then
-			table.insert(children, ui.text({ ui.span("quote no longer in the file: ", "muted"), ui.span(t.anchor.quote, "code") }))
-		end
-		for i, m in t.messages do
-			table.insert(children, message_node(m, i))
-		end
-		if t.suggestion then
-			table.insert(children, ui.text({ ui.span(if t.applied_at then "suggested change (applied)" else "suggested change", "muted") }))
-			table.insert(children, ui.code(t.suggestion))
-		end
-		if s.compose and s.compose.thread == t.id then
-			table.insert(children, editor(s))
-		end
-		if not read_only(s) then
-			local buttons = { button("Reply", "reply=" .. t.id) }
-			if t.status == "open" then
-				table.insert(buttons, button("Resolve", "resolve=" .. t.id))
-			elseif t.status == "resolved" then
-				table.insert(buttons, button("Reopen", "reopen=" .. t.id))
-			end
-			table.insert(buttons, button("Severity", "severity=" .. t.id))
-			local last = t.messages[#t.messages]
-			if last and last.draft then
-				table.insert(buttons, button("Delete draft", "delete=" .. t.id, "error"))
-			end
-			if t.suggestion and not t.applied_at then
-				table.insert(buttons, button("Apply", "apply=" .. t.id, "accent"))
-			end
-			table.insert(buttons, button("Ask agent", "ask=" .. t.id))
-			table.insert(buttons, button("Copy ref", "copy=" .. t.id))
-			table.insert(children, ui.row(buttons))
-		end
-	end
-	local n = ui.card(head, children, { key = "t-" .. t.id, tone = tone, actions = { click = "select=" .. t.id } })
-	local p: { [string]: any } = n.p or {}
-	p.role = if s.sel == t.id then "trv-selected" else "trv-card"
-	n.p = p
-	return n
-end
-
-local function pending_card(s: State): Node
-	local c = s.compose :: Compose
-	local what = if c.from then "on the selected text" elseif c.path then "on " .. c.path else "on the review"
-	local n = ui.card({ ui.span("New comment ", "strong"), ui.span(what, "muted") }, { editor(s) }, { key = "pending", tone = "accent" })
-	return n
-end
-
-local function header(s: State): Node
-	local r = s.data.review
-	local c = r.counts
-	local ord = ordered(s)
-	local idx, total = model.position(ord, s.sel, function(t)
-		return t.author == "agent" and model.visible(t, s.filter)
-	end)
-	local line1 = {
-		ui.span(r.id, "strong"),
-		ui.span(" · " .. tostring(r.title or "")),
-	}
-	if r.state ~= "active" then
-		table.insert(line1, ui.span(" · " .. r.state .. " (read-only)", "warning"))
-	end
-	if r.orphaned then
-		table.insert(line1, ui.span(" · orphaned", "warning"))
-	end
-	local line2 = ui.text({
-		ui.span(string.format("open %d · blocking %d · waiting %d · new %d · drafts %d · viewed %d/%d", c.open, c.blocking, c.waiting, c.unread, c.drafts, c.files_viewed, c.files_total), "muted"),
-		ui.span(" · filter: " .. model.FILTER_LABELS[s.filter], "muted"),
+	return ui.node("row", {
+		key = "h", role = "trv-file-head", justify = "between", align = "center", gap = "sm", wrap = true,
+	}, {
+		ui.node("row", { gap = "xs", align = "center" }, left),
+		ui.node("row", { gap = "xs", align = "center" }, right),
 	})
-	local count = ui.text({ ui.span(string.format("agent %d/%d", idx, total), "muted num") })
-	local cp: { [string]: any } = count.p or {}
-	cp.role = "trv-count"
-	count.p = cp
-	local nav = ui.row({
-		button("↓ agent", "agent_next"),
-		button("↑ agent", "agent_prev"),
-		count,
-		button("Send round", "send", "accent"),
-		button("Help", "help"),
-	})
-	local kids = { ui.text(line1), line2, nav }
-	if s.ask then
-		local a = s.ask :: { status: string, msg: string? }
-		table.insert(kids, ui.text({ ui.span(a.msg or a.status, if a.status == "failed" then "error" else "muted") }))
-	end
-	if s.err then
-		table.insert(kids, ui.text({ ui.span(s.err :: string, "error") }))
-	end
-	local n = ui.col(kids)
-	local p: { [string]: any } = n.p or {}
-	p.key = "head"
-	n.p = p
-	return n
 end
 
-local function help_layer(): Node
-	local sections = {}
-	for _, g in model.help_rows("doc") do
-		local rows = {}
-		for _, r in g.rows do
-			table.insert(rows, { { r.keys }, { r.doc } })
-		end
-		table.insert(sections, ui.section(g.group, { ui.kv(rows) }))
-	end
-	table.insert(sections, ui.text({ ui.span("Tern shortcuts (⌘P, ⇧⌘F, ⇧⌘⏎) still work. Esc or h closes.", "muted") }))
-	local n = ui.card("Review keys", sections, { key = "help", tone = "accent" })
-	return ui.col({ n })
-end
-
-local function view(s: State, _cx: BlockCx): any
+local function view(s: State, _cx: BlockCx): BlockView
 	if s.gone then
 		return { main = ui.col({ ui.card("Review not found", { ui.text("This review was removed. Press any key to close.") }, { tone = "warning" }) }) }
 	end
 	if not s.data then
 		if s.new_path then
-			local kids = {
-				ui.text({ ui.span("Not reviewed yet: ", "muted"), ui.span(s.new_path :: string, "path") }),
+			local kids: { Node } = {
+				ui.node("row", { key = "head", gap = "sm", align = "center", wrap = true }, {
+					ui.badge("Not reviewed yet", "neutral"),
+					ui.text({ ui.span(s.new_path :: string, "mono strong") }),
+				}),
 				ui.text({ ui.span("Press C to comment; the review starts when you save the first comment.", "muted") }),
 			}
 			if s.compose then
-				table.insert(kids, pending_card(s))
+				table.insert(kids, new_composer(s.compose :: Compose))
 			end
 			if s.new_text then
-				table.insert(kids, ui.md(s.new_text :: string, { run = false }))
+				table.insert(kids, ui_kit.keyed(ui.md(s.new_text :: string, { run = false }), "preview", { max = { w = "82ch" } }))
 			end
 			return { main = ui.col(kids) }
 		end
 		return { main = ui.col({ if s.err then ui.text({ ui.span(s.err :: string, "error") }) else ui.progress(nil, "Loading review") }) }
 	end
+
+	local r = s.data.review
+	local docs = s.data.documents or {}
+	local ro = read_only(s)
 	local colors = act.colors()
-	local main: { Node } = { header(s) }
+	local ord = ordered(s)
+	local agent_idx, agent_total = model.position(ord, s.sel, function(t)
+		return t.author == "agent" and model.visible(t, s.filter)
+	end)
+
+	local header = ui_kit.header({
+		title = tostring(r.title or (docs[1] and docs[1].path) or r.id),
+		counts = r.counts,
+		read_only = ro,
+		state = r.state,
+		round = r.round,
+		agent_index = agent_idx,
+		agent_total = agent_total,
+		show_agent_nav = agent_total > 0,
+		menu_label = "View",
+		menu_items = ({
+			{ id = "collapse_all", label = "Collapse all threads", keys = { "X" } },
+			{ id = "expand_all", label = "Expand all threads" },
+			{ id = "mark_all_viewed", label = "Mark all viewed", keys = { "V" } },
+			"-",
+			{ id = "refresh", label = "Refresh" },
+			{ id = "help", label = "Keyboard shortcuts", keys = { "?" } },
+		} :: { any }),
+		sending = s.ask ~= nil and s.ask.status == "sending",
+	})
+
+	local bar_left: { Node } = {}
+	local filter_text = " · filter: " .. model.FILTER_LABELS[s.filter]
+	if #docs > 1 then
+		table.insert(bar_left, ui.button("", {
+			icon = "sidebar", size = "sm", variant = "quiet", on = s.sidebar,
+			title = "Toggle files sidebar", actions = { click = "toggle_sidebar" },
+		}))
+		table.insert(bar_left, ui.text({
+			ui.span(r.id, "muted mono"),
+			ui.span(" · " .. (current_path(s) or "Review") .. filter_text, "muted"),
+		}))
+	else
+		table.insert(bar_left, ui.text({
+			ui.span(r.id, "muted mono"),
+			ui.span(filter_text, "muted"),
+		}))
+	end
+	if r.orphaned then
+		table.insert(bar_left, ui.badge("orphaned", "warning"))
+	end
+	local toolbar = ui.node("row", { key = "bar", justify = "between", align = "center", gap = "sm", wrap = true }, {
+		ui.node("row", { gap = "xs", align = "center" }, bar_left),
+		ui_kit.filter_tabs(s.filter, filter_counts(s)),
+	})
+
+	local top_prefix = body_prefix(s) .. ".top"
 	local top: { Node } = {}
 	local by_block: { [string]: { model.Thread } } = {}
 	local by_file: { [string]: { model.Thread } } = {}
-	for _, t in ordered(s) do
+	local doc_counts: { [string]: number } = {}
+	for _, t in ord do
 		if model.visible(t, s.filter) then
 			local a = t.anchor
+			if a.path then
+				doc_counts[a.path] = (doc_counts[a.path] or 0) + 1
+			end
 			if a.kind == "review" then
-				table.insert(top, card(s, t, colors))
+				table.insert(top, ui_kit.thread_card(t, {
+					selected = s.sel == t.id,
+					collapsed = collapsed(s, t),
+					read_only = ro,
+					colors = colors,
+					compose = s.compose,
+					parent_id = top_prefix,
+				}))
 			elseif a.kind == "file" or a.block == nil then
 				by_file[a.path or ""] = by_file[a.path or ""] or {}
 				table.insert(by_file[a.path or ""], t)
@@ -823,72 +850,181 @@ local function view(s: State, _cx: BlockCx): any
 		end
 	end
 	if s.compose and s.compose.kind == "new" and s.compose.path == nil then
-		table.insert(top, pending_card(s))
+		table.insert(top, new_composer(s.compose :: Compose))
 	end
+
+	local body_nodes: { Node } = {}
 	if #top > 0 then
-		local n = ui.col(top)
-		local p: { [string]: any } = n.p or {}
-		p.key = "top"
-		n.p = p
-		table.insert(main, n)
+		table.insert(body_nodes, ui.node("col", { key = "top", gap = "sm" }, top))
 	end
-	for i, d in s.data.documents do
-		local kids: { Node } = {}
-		local h = ui.row({
-			ui.text({ ui.span(d.path, "path strong") }),
-			ui.badge(if d.viewed then "viewed" else "not viewed", if d.viewed then "success" else "muted"),
-		})
-		local hp: { [string]: any } = h.p or {}
-		hp.key = "h"
-		h.p = hp
-		table.insert(kids, h)
+
+	local c = s.compose
+	for i, d in docs do
+		local doc_prefix = doc_node_prefix(s, i)
+		local kids: { Node } = { file_header(d, doc_counts[d.path] or 0, ro) }
 		if d.media then
-			table.insert(kids, ui.node("media", { key = "media", path = s.data.review.root .. "/" .. d.path }))
+			table.insert(kids, ui.node("media", { key = "media", path = r.root .. "/" .. d.path }))
 		end
 		for _, t in (by_file[d.path] or {}) :: { model.Thread } do
-			table.insert(kids, card(s, t, colors))
+			table.insert(kids, ui_kit.thread_card(t, {
+				selected = s.sel == t.id,
+				collapsed = collapsed(s, t),
+				read_only = ro,
+				colors = colors,
+				compose = s.compose,
+				parent_id = doc_prefix,
+			}))
 		end
-		local c = s.compose
 		if c and c.kind == "new" and c.path == d.path and c.block == nil and c.from == nil then
-			table.insert(kids, pending_card(s))
+			table.insert(kids, new_composer(c))
 		end
 		for _, b in d.blocks do
-			local md = ui.md(b.text, { run = false, cwd = s.data.review.root })
-			local mp: { [string]: any } = md.p or {}
-			mp.key = b.id
-			md.p = mp
-			table.insert(kids, md)
+			table.insert(kids, ui_kit.keyed(ui.md(b.text, { run = false, cwd = r.root }), b.id, { max = { w = "82ch" } }))
 			for _, t in (by_block[d.path .. "\0" .. b.id] or {}) :: { model.Thread } do
-				table.insert(kids, card(s, t, colors))
+				table.insert(kids, ui_kit.thread_card(t, {
+					selected = s.sel == t.id,
+					collapsed = collapsed(s, t),
+					read_only = ro,
+					colors = colors,
+					compose = s.compose,
+					parent_id = doc_prefix,
+				}))
 			end
 			if c and c.kind == "new" and c.path == d.path and (c.block == b.id or (c.block == nil and c.from ~= nil and c.from >= b.from and c.from < b.to)) then
-				table.insert(kids, pending_card(s))
+				table.insert(kids, new_composer(c))
 			end
 		end
-		local col = ui.col(kids)
-		local p: { [string]: any } = col.p or {}
-		p.key = "d" .. tostring(i)
-		col.p = p
-		table.insert(main, col)
+		table.insert(body_nodes, ui.node("col", { key = "d" .. tostring(i), gap = "sm" }, kids))
 	end
-	return { main = ui.col(main), layer = if s.help then help_layer() else nil }
+
+	local doc_body = ui.node("col", { key = "body", gap = "md", role = "trv-doc-body" }, body_nodes)
+	local main_nodes: { Node } = { header, toolbar }
+	if s.err then
+		table.insert(main_nodes, ui_kit.keyed(ui.text({ ui.span(s.err :: string, "error") }), "err"))
+	end
+	if has_sidebar(s) then
+		local entries: { model.FileEntry } = {}
+		for _, d in docs do
+			table.insert(entries, { path = d.path, viewed = d.viewed == true })
+		end
+		local folders = model.build_file_tree(entries, threads(s), s.filter)
+		ensure_open_dirs(folders, s.open_dirs)
+		local doc_sidebar = ui.node("col", { key = "side", gap = "xs" }, {
+			ui_kit.file_tree(folders, {
+				active_path = current_path(s),
+				open_dirs = s.open_dirs,
+				key = "files",
+				parent_id = "main.split.side",
+			}),
+		})
+		table.insert(main_nodes, ui.node("split", {
+			key = "split", sizes = s.split_sizes, min = { "18ch", "40ch" }, variant = "hairline",
+		}, { doc_sidebar, doc_body }))
+	else
+		table.insert(main_nodes, doc_body)
+	end
+
+	return {
+		main = ui.col(main_nodes),
+		dock = ui_kit.status_dock({
+			counts = r.counts,
+			filter = s.filter,
+			ask = s.ask,
+			mode = "doc",
+			read_only = ro,
+		}),
+		layer = if s.help then ui_kit.help_layer("doc") else nil,
+	}
 end
 
-local function event(s: State, ev: any, cx: BlockCx)
-	if ev.ev == "action" and type(ev.act) == "string" then
+local function event(s: State, ev: UiEvent, cx: BlockCx)
+	if ev.ev == "change" and ev.id == "main.split" and type(ev.value) == "table" then
+		local a, b = ev.value[1], ev.value[2]
+		if type(a) == "number" and type(b) == "number" then
+			s.split_sizes = { a, b }
+		end
+	elseif ev.ev == "select" and type(ev.id) == "string" then
+		local id: string = ev.id
+		if string.match(id, "%.filter$") then
+			if ev.item == "all" or ev.item == "open" or ev.item == "agent" or ev.item == "blocking" then
+				s.filter = ev.item
+				sync_notes(s)
+			end
+		elseif string.match(id, "%.severity$") then
+			if s.compose and s.compose.kind == "new" and type(ev.item) == "string" then
+				s.compose.severity = ev.item
+			end
+		elseif string.match(id, "%.files$") and type(ev.item) == "string" then
+			local item: string = ev.item
+			local dir_path = string.match(item, "dir:(.+)$")
+			local file_path = string.match(item, "file:(.+)$")
+			if dir_path then
+				s.open_dirs[dir_path] = not (s.open_dirs[dir_path] == true)
+			elseif file_path then
+				local di = doc_index(s, file_path)
+				if di then
+					s.active_path = file_path
+					s.reveal = "d" .. tostring(di)
+				end
+			end
+		end
+	elseif ev.ev == "action" and type(ev.act) == "string" then
 		local name: string = ev.act
-		local safe = name == "select" or name == "copy" or name == "help" or name == "filter" or name == "agent_next" or name == "agent_prev"
+		local val: string? = if type(ev.value) == "string" and ev.value ~= "" then ev.value else nil
+		if name == "reopen" and val == nil then
+			if s.rv and read_only(s) then
+				write(s, { "review", "reopen", s.rv })
+			end
+			return
+		end
+		if name == "toggle_sidebar" then
+			s.sidebar = not s.sidebar
+			sync_notes(s)
+			return
+		elseif name == "collapse_all" then
+			s.all_collapsed = true
+			s.open = {}
+			return
+		elseif name == "expand_all" then
+			s.all_collapsed = false
+			s.open = {}
+			return
+		elseif name == "refresh" then
+			s.first = true
+			load(s)
+			return
+		elseif name == "open_file" and val and s.data then
+			act.open_place(s.cx, s.data.review.root .. "/" .. val, 1)
+			return
+		elseif name == "cancel_compose" then
+			s.compose = nil
+			return
+		elseif name == "save_compose" then
+			save_compose(s)
+			return
+		end
+		local safe = name == "select" or name == "collapse" or name == "toggle" or name == "copy" or name == "open" or name == "help" or name == "filter" or name == "agent_next" or name == "agent_prev"
 		if read_only(s) and not safe then
 			return
 		end
 		if name == "send" then
 			ask(s, nil)
 		elseif name == "ask" then
-			ask(s, ev.value)
+			ask(s, val)
+		elseif name == "retry_ask" then
+			ask(s, s.last_ask_thread)
+		elseif name == "approve" and s.rv then
+			write(s, { "review", "close", s.rv, "--state", "approved" })
+		elseif name == "mark_all_viewed" then
+			M.viewed(s, true)
+		elseif name == "file_comment" and val then
+			new_comment(s, val, nil, nil, nil)
+		elseif name == "toggle_viewed" and val then
+			toggle_file_viewed(s, val)
 		else
-			verb(s, name, if ev.value ~= "" then ev.value else nil)
+			verb(s, name, val)
 		end
-	elseif ev.ev == "focus" and s.compose then
+	elseif ev.ev == "focus" and s.compose and type(ev.id) == "string" then
 		cx:frame({ { "focus", ev.id } })
 	end
 end
@@ -896,8 +1032,18 @@ end
 function M.define()
 	tern.block.define("review-doc", {
 		font = "sans",
-		init = function(cx, args, _saved)
+		init = function(cx, args, saved)
 			local arg = args[1] or ""
+			local sidebar = true
+			local split_sizes = { 0.24, 0.76 }
+			if type(saved) == "table" then
+				if type(saved.sidebar) == "boolean" then
+					sidebar = saved.sidebar
+				end
+				if type(saved.split_sizes) == "table" and type(saved.split_sizes[1]) == "number" and type(saved.split_sizes[2]) == "number" then
+					split_sizes = { saved.split_sizes[1], saved.split_sizes[2] }
+				end
+			end
 			local s: State = {
 				cx = cx,
 				arg = arg,
@@ -911,12 +1057,17 @@ function M.define()
 				again = false,
 				first = true,
 				sel = nil,
+				active_path = nil,
 				open = {},
 				all_collapsed = false,
 				filter = "all",
+				sidebar = sidebar,
+				split_sizes = split_sizes,
+				open_dirs = {},
 				help = false,
 				compose = nil,
 				ask = nil,
+				last_ask_thread = nil,
 				waiting_agent = false,
 				notes_sig = nil,
 				reveal = nil,
@@ -956,6 +1107,7 @@ function M.define()
 					local di = doc_index(st, file)
 					if di then
 						st.sel = nil
+						st.active_path = file
 						st.reveal = "h" .. tostring(di)
 						st.cx:render()
 					end
@@ -976,12 +1128,18 @@ function M.define()
 				s.new_text = if ok then text else nil
 				local p = shared.take_pending(path)
 				if p then
-					s.compose = { kind = "new", path = path, from = p.from, to = p.to, text = "" }
+					s.compose = { kind = "new", path = path, from = p.from, to = p.to, severity = "question", text = "" }
 				end
 			else
 				load(s)
 			end
 			return s
+		end,
+		save = function(s)
+			return {
+				sidebar = s.sidebar,
+				split_sizes = s.split_sizes,
+			}
 		end,
 		unmount = function(_s, cx)
 			shared.unregister(cx.pane)
@@ -1000,15 +1158,24 @@ function M.define()
 			if s.reveal then
 				local target = s.reveal :: string
 				s.reveal = nil
-				local id = "main." .. target
+				local id = body_prefix(s) .. "." .. target
 				if string.sub(target, 1, 2) == "t-" then
 					local t = find(s, string.sub(target, 3))
-					if t and t.anchor.path then
-						local di = doc_index(s, t.anchor.path)
-						id = if t.anchor.kind == "review" then "main.top." .. target else "main.d" .. tostring(di) .. "." .. target
+					if t then
+						if t.anchor.kind == "review" then
+							id = body_prefix(s) .. ".top." .. target
+						elseif t.anchor.path then
+							local di = doc_index(s, t.anchor.path)
+							if di then
+								id = doc_node_prefix(s, di) .. "." .. target
+							end
+						end
 					end
-				elseif string.sub(target, 1, 1) == "h" then
-					id = "main.d" .. string.sub(target, 2) .. ".h"
+				elseif string.sub(target, 1, 1) == "h" or string.sub(target, 1, 1) == "d" then
+					local di = tonumber(string.sub(target, 2))
+					if di then
+						id = doc_node_prefix(s, di) .. ".h"
+					end
 				end
 				cx:frame({ { "reveal", id, "nearest" } })
 			end

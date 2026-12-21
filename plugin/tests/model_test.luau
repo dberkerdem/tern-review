@@ -154,6 +154,123 @@ end
 eq(model.badge(t("c2", "agent", "a.md", 1, { severity = "blocking" })), "c2 · agent · blocking", "badge names thread, author and severity")
 eq(model.badge(t("c3", "reviewer", "a.md", 1, { status = "draft" })), "c3 · draft", "draft badge")
 
+do
+	local files: { model.FileEntry } = {
+		{ path = "z.txt", viewed = false },
+		{ path = "src/crates/trv/z.rs", old_path = "old.rs", viewed = true, additions = 3, deletions = 1 },
+		{ path = "src/crates/trv/b/a.rs", viewed = false },
+		{ path = "src/crates/trv/a.rs", viewed = false },
+		{ path = "docs/work/guide.md", viewed = false },
+	}
+	local threads = {
+		t("c1", "agent", "old.rs", nil, { severity = "blocking", unread = 3 }),
+		t("c2", "agent", "src/crates/trv/b/a.rs", 10),
+		t("c3", "reviewer", "src/crates/trv/a.rs", nil),
+		t("c4", "agent", "src/crates/trv/a.rs", nil, { status = "resolved", severity = "blocking", unread = 1 }),
+		t("c5", "reviewer", "src/crates/trv/z.rs", nil, { status = "draft", severity = "blocking" }),
+		t("c6", "agent", nil, nil, { unread = 1 }),
+	}
+	local tree = model.build_file_tree(files, threads, "all")
+	eq(tree[1].name, "docs/work", "first compact directory")
+	eq(tree[2].name, "src/crates/trv", "whole single-child directory chain")
+	eq(tree[2].id, "dir:src/crates/trv", "compacted directory retains full stable id")
+	eq(tree[3].id, "file:z.txt", "directories sort before root file")
+	local src = tree[2]
+	eq(src.children[1].name, "b", "nested directory sorts before files")
+	eq(src.children[2].name, "a.rs", "sibling files sort alphabetically")
+	eq(src.children[3].name, "z.rs", "renamed leaf uses new name")
+	eq((src.children[3].file :: model.FileEntry).viewed, true, "compaction preserves viewed mark")
+	eq((src.children[3].file :: model.FileEntry).additions, 3, "compaction preserves file stats")
+	eq(src.children[3].blocking_threads, 1, "old-path thread appears on renamed leaf")
+	eq(src.children[1].open_threads, 1, "nested folder shows its own descendants")
+	eq(src.open_threads, 3, "open thread count bubbles up without drafts or resolved")
+	eq(src.unread_threads, 2, "unread counts threads, not the number of messages")
+	eq(src.blocking_threads, 1, "only open blocking threads bubble up")
+	local agents = model.build_file_tree(files, threads, "agent")[2]
+	eq(agents.open_threads, 2, "hidden reviewer threads do not count")
+	local open = model.build_file_tree(files, threads, "open")[2]
+	eq(open.unread_threads, 1, "hidden resolved threads do not count")
+end
+
+do
+	local path = "src/lib.rs"
+	local hunks = {
+		{ old_start = 2, new_start = 5, lines = {
+			{ kind = "context", text = "start" },
+			{ kind = "del", text = "before" },
+			{ kind = "add", text = "after" },
+			{ kind = "add", text = "another" },
+			{ kind = "context", text = "end" },
+		} },
+		{ old_start = 20, new_start = 24, lines = { { kind = "context", text = "next hunk" } } },
+	}
+	local add, del = model.file_diff_stats({ hunks = hunks })
+	eq(add, 2, "additions across hunks")
+	eq(del, 1, "deletions ignore context")
+	local no_add, no_del = model.file_diff_stats({ hunks = {} })
+	eq(no_add, 0, "binary file additions")
+	eq(no_del, 0, "binary file deletions")
+	eq(#model.chunk_hunks({}, {}, path), 0, "binary file needs no diff chunk")
+	local unsplit = model.chunk_hunks(hunks, { ["other\0new\0" .. 6] = { t("c9", "agent", "other") } }, path)
+	eq(#unsplit, 1, "unrelated thread leaves one chunk")
+	local whole = unsplit[1]
+	assert(whole.kind == "diff")
+	eq(#whole.hunks, 2, "untouched hunk boundaries remain")
+	eq(whole.hunks[1].lines[1], " start", "context prefix")
+	eq(whole.hunks[1].lines[2], "-before", "deletion prefix")
+	eq(whole.hunks[1].lines[3], "+after", "addition prefix")
+
+	local chunks = model.chunk_hunks(hunks, {
+		[path .. "\0old\0" .. 3] = { t("c1", "agent", path) },
+		[path .. "\0new\0" .. 6] = { t("c2", "agent", path), t("c3", "reviewer", path) },
+		[path .. "\0old\0" .. 4] = { t("c4", "reviewer", path) },
+		[path .. "\0new\0" .. 8] = { t("c5", "agent", path) },
+	}, path)
+	eq(#chunks, 8, "split once per anchored row and emit both sides of anchored context")
+	local first, old, second, new, tail, context_new, context_old, next_hunk = table.unpack(chunks)
+	assert(first.kind == "diff" and old.kind == "threads" and second.kind == "diff" and new.kind == "threads")
+	assert(tail.kind == "diff" and context_new.kind == "threads" and context_old.kind == "threads" and next_hunk.kind == "diff")
+	eq(table.concat(first.hunks[1].lines, "|"), " start|-before", "threads follow the line they target")
+	eq(old.side, "old", "deletion thread attaches to the old side")
+	eq(old.line, 3, "old line number")
+	eq(second.hunks[1].oldStart, 4, "old numbering advances past deletion")
+	eq(second.hunks[1].newStart, 6, "new numbering stays put through deletion")
+	eq(second.hunks[1].lines[1], "+after", "chunk starts directly after old thread")
+	eq(new.side, "new", "addition threads attach to the new side")
+	eq(new.line, 6, "new line number")
+	eq(new.threads[2].id, "c3", "same-row threads stay together in input order")
+	eq(tail.hunks[1].oldStart, 4, "adding a line does not advance old numbering")
+	eq(tail.hunks[1].newStart, 7, "adding a line advances new numbering")
+	eq(context_new.line, 8, "context attaches its new-side thread")
+	eq(context_old.line, 4, "context also attaches its old-side thread")
+	eq(next_hunk.hunks[1].oldStart, 20, "next hunk retains its original origin")
+end
+
+do
+	local combined = t("c1", "agent", "a.rs", nil, { anchor = { kind = "lines", path = "a.rs" } })
+	local review = t("c2", "agent")
+	local file = t("c3", "reviewer", "a.rs")
+	local commit = t("c4", "agent", "a.rs", nil, { anchor = { kind = "lines", path = "a.rs", sha = "abcd" } })
+	local other_commit = t("c5", "agent", "a.rs", nil, { anchor = { kind = "file", path = "a.rs", sha = "ef01" } })
+	local threads = { combined, review, file, commit, other_commit }
+	eq(model.thread_matches_scope(combined, "combined"), true, "combined line thread")
+	eq(model.thread_matches_scope(review, "combined"), true, "review thread belongs to combined")
+	eq(model.thread_matches_scope(commit, "combined"), false, "commit thread hidden in combined")
+	eq(model.thread_matches_scope(file, "commits", "abcd"), true, "sha-less file thread shared")
+	eq(model.thread_matches_scope(commit, "commits", "abcd"), true, "selected commit line thread")
+	eq(model.thread_matches_scope(other_commit, "commits", "abcd"), false, "unselected commit file thread")
+	eq(model.thread_matches_scope(combined, "commits"), false, "unselected commit does not show combined lines")
+	eq(model.count_other_scope_threads(threads, "combined"), 2, "all commit-specific threads counted as other scope")
+	eq(model.count_other_scope_threads(threads, "commits", "abcd"), 2, "shared file and other commits are not combined-only")
+end
+
+eq(model.format_anchor({ kind = "lines", line_start = 10, line_end = 14, side = "new" }), "lines 10–14 (new)", "line range label")
+eq(model.format_anchor({ kind = "lines", line_start = 7, side = "old" }), "line 7 (old)", "single line label")
+eq(model.format_anchor({ kind = "file" }), "whole file", "file label")
+eq(model.format_anchor({ kind = "review" }), "review", "review label")
+eq(model.format_anchor({ kind = "text", quote = " leading\n \t words " }), "leading words", "quote preview collapses whitespace")
+eq(model.format_anchor({ kind = "text", quote = ("é"):rep(61) }), ("é"):rep(60) .. "…", "quote preview clips on a UTF-8 boundary")
+
 if failures > 0 then
 	error(string.format("%d failure(s)", failures))
 end

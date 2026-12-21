@@ -197,6 +197,22 @@ pub fn find_lines(f: &FileDiff, side: Side, quote: &str, near: u32) -> Option<(u
     best
 }
 
+/// Counts added and deleted lines across all hunks of a file diff.
+pub fn stats(f: &FileDiff) -> (u32, u32) {
+    let mut additions = 0u32;
+    let mut deletions = 0u32;
+    for h in &f.hunks {
+        for l in &h.lines {
+            match l.kind {
+                LineKind::Add => additions += 1,
+                LineKind::Del => deletions += 1,
+                LineKind::Context => {}
+            }
+        }
+    }
+    (additions, deletions)
+}
+
 /// Content fingerprint of one file's diff, stable across line shifts.
 pub fn fingerprint(f: &FileDiff) -> String {
     let mut s = String::new();
@@ -276,5 +292,6 @@ Binary files /dev/null and b/img.png differ
         assert_eq!(quote_lines(f, Side::Old, 2, 2).as_deref(), Some("two"));
         assert_eq!(quote_lines(f, Side::New, 4, 5), None, "line 5 is outside the hunk");
         assert_eq!(find_lines(f, Side::New, "three\nfour", 1), Some((3, 4)));
+        assert_eq!(stats(f), (2, 1));
     }
 }

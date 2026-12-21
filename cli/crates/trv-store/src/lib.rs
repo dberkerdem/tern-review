@@ -4,13 +4,13 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rusqlite::{Connection, ErrorCode, OpenFlags, Transaction, TransactionBehavior};
+use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, TransactionBehavior};
 use trv_contract::{Result, TrvError};
 
 pub use rusqlite;
 
 /// Schema migrations; index + 1 is the `user_version` after applying it.
-pub const MIGRATIONS: &[&str] = &[include_str!("v1.sql"), include_str!("v2.sql")];
+pub const MIGRATIONS: &[&str] = &[include_str!("v1.sql"), include_str!("v2.sql"), include_str!("v3.sql")];
 
 pub fn schema_version() -> i64 {
     MIGRATIONS.len() as i64
@@ -73,14 +73,27 @@ impl Store {
     }
 
     fn migrate(&mut self, from: i64) -> Result<()> {
-        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql_err)?;
-        // Another process may have migrated while we waited for the lock.
-        let now: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(sql_err)?;
-        for (i, sql) in MIGRATIONS.iter().enumerate().skip(now.max(from) as usize) {
-            tx.execute_batch(sql).map_err(sql_err)?;
-            tx.pragma_update(None, "user_version", (i + 1) as i64).map_err(sql_err)?;
-        }
-        tx.commit().map_err(sql_err)
+        // Table-rebuilding migrations (e.g. v3) must run with foreign_keys OFF outside the transaction.
+        self.conn.pragma_update(None, "foreign_keys", false).map_err(sql_err)?;
+        let res = (|| {
+            let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql_err)?;
+            // Another process may have migrated while we waited for the lock.
+            let now: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(sql_err)?;
+            for (i, sql) in MIGRATIONS.iter().enumerate().skip(now.max(from) as usize) {
+                tx.execute_batch(sql).map_err(sql_err)?;
+                tx.pragma_update(None, "user_version", (i + 1) as i64).map_err(sql_err)?;
+            }
+            let fk_err: Option<String> = tx
+                .query_row("PRAGMA foreign_key_check", [], |r| r.get::<_, String>(0))
+                .optional()
+                .map_err(sql_err)?;
+            if let Some(table) = fk_err {
+                return Err(TrvError::internal(format!("foreign key check failed after migration on table {table}")));
+            }
+            tx.commit().map_err(sql_err)
+        })();
+        let _ = self.conn.pragma_update(None, "foreign_keys", true);
+        res
     }
 
     pub fn path(&self) -> &Path {

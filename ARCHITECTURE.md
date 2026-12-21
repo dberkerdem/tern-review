@@ -43,7 +43,7 @@ flowchart LR
     CLI --> DB
     CLI --> Ptr
     Host -->|tern.fs read| Files
-    Host -->|git show| GitDir
+    CLI -->|git diff| GitDir
 ```
 
 Rules:
@@ -61,8 +61,8 @@ tern-review/
   plugin.toml
   host.luau        -- block types, CLI runner, watcher manager
   window.luau      -- routes, commands, overrides, agent asks
-  review.css       -- diff row colors, selected card, agent card edge
-  lib/             -- model, trv runner, actions, doc and git views
+  review.css       -- Tern theme token styles for diff lines, cards, and chrome
+  lib/             -- model, trv runner, actions, ui_kit, doc and git views
 ```
 
 `plugin.toml` (sketch):
@@ -97,16 +97,22 @@ No `[ui.*]` entry: a package with any UI entry mounts a UI bundle for every one 
 
 Block kinds are always written fully qualified: `tern-review.review-doc`, `tern-review.review-git`. Block `args` are strings: `{review_file}`.
 
+Both blocks set `font = "sans"` for Tern's Geist Sans chrome and use monospace for code, SHAs, counts, and keys. `lib/ui_kit.luau` provides a header with one primary action (`Send round (N)` when there are drafts, otherwise `Approve`), an options menu, filter tabs, native thread cards, and an overlay for help. The bottom `dock` uses `status` and `seg` for live agent delivery status and key hints.
+
 | Part | Runs in | Responsibilities |
 |---|---|---|
-| `review-doc` block | Host: `tern.block.define` with `view` | Main region: our own inline-thread layout in the host `view`. Each top-level Markdown block from `trv review show` is drawn with Tern's `md` node (Markdown and Mermaid rendered by Tern). Each thread card sits directly under the block that contains its quote, with header `cN · severity`, all messages (`you`, `agent (fixed|pushback|question)`, `you (draft)`), and a multi-line reply field (Tern `editor` node). Resolved threads start collapsed to one line (`c2 · nit · resolved · 2 replies · agent: fixed`). File and review comments sit at the top. Header: counts, ↓/↑ `agent` buttons, `agent 3/11` counter. `layer` region: in-block help popup (`h` / `?`). Highlights use window-side `cx.session:annotate` with colors from section 8.1. |
-| `review-git` block | Host: `tern.block.define` with `view` | Commit list, file headers, and one `text` node per diff line (roles `trv-line`, `trv-add`, `trv-del`, `trv-cursor`, `trv-sel`, styled by `review.css`), with thread cards between the lines. "Side by side" swaps the lines for Tern's `diff` node (`mode = "split"`). Clicks on a line move the cursor. "Since last look" shows only the commits after `last_look` (CLI.md section 8); commits after it carry a `new` mark, and closing the block runs `trv review seen`. |
+| `review-doc` block | Host: `tern.block.define` with `view` | Renders each top-level Markdown block with `md` and places thread cards directly below the block containing their quote. Each card has an inline `editor` for replies. Resolved threads start collapsed. File and review comments sit at the top. The window applies highlights with `cx.session:annotate` (section 8.1). |
+| `review-git` block | Host: `tern.block.define` with `view` | Shows the combined branch diff by default, with segmented scope tabs for per-commit review and Since last look. The Diff/View Options menu switches display modes. The CLI supplies the file list and diff hunks (CLI.md section 8). |
 | Watcher manager | Host | Counts open review blocks in `init` and `unmount`; starts `trv watch` on the first, sends `watch` / `unwatch`, closes stdin after the last. |
 | CLI runner | Host | `tern.process.run({cli, ...}, {stdin = json})` with no shell; free text always travels in stdin, never in argv. Errors become toasts. |
 | Routes | Window | `tern.route.open` for `*.review` pointer files (section 7.1), and for `*.md` files only when `review.open_markdown` is on (section 7.3). `tern.route.link` for `tern-review://` links from review blocks (section 6). |
 | Commands | Window | "Review: comment" (⌃⌥⌘C) and "Review: this file" (⌥⌘R), both on the focused file block (section 7.3). Palette: "Review: start code review" (`trv review create --reuse` in the focused pane's folder; asks for a base when `trv` has none), "Review: open..." (picker of reviews for the focused pane's checkout, from `trv review list`), "Review: close", "Review: copy thread reference". |
 | Overrides | Window | `open_file` (⌘P and ⌘O) in any review block (section 7.6). |
 | Agent asks & highlights | Window | Picks the agent and calls `cx.agents:ask` (section 6). Applies `review-doc` highlights with `cx.session:annotate`, handles highlight clicks (`annotation` event), and reads `cx.session:selection()` on `c` (section 7.3b). |
+
+The code review body uses a resizable, collapsible `split` with a native `tree` sidebar. The tree shows `+N/-M`, viewed checks, and open and unread thread badges. The block saves the sidebar layout in `save()`. Viewed files fold in the diff and unfold on click or when their diff changes.
+
+Unified mode uses one interactive `text` node per diff line, styled with Tern theme tokens in `review.css`. Split mode uses native `diff` nodes with `mode = "split"`. Chunks end at lines with threads so cards can appear directly below those lines without losing native syntax highlighting. Since last look uses the `last_look..head` range when available; closing the block records the newest commit with `trv review seen`.
 
 Settings (plugin, `tern.kv`):
 - `cli_path`: default found once through the login shell's `PATH`, because Tern's daemon may not have `~/.cargo/bin` or `~/.local/bin`; a clear toast when the binary is missing.
@@ -124,7 +130,7 @@ One Rust binary, `trv`, with SQLite built in (`rusqlite`, `bundled`), Markdown b
 - Text through `--body` or `--body-file -`; the plugin always uses stdin.
 - Anchors are typed flags:
   - `doc`: `--file F --quote Q [--occurrence K]`, `--file F --range A-B` (half-open UTF-8 byte offsets into the normalized file text, section 4.3: the CLI reads and checks the quote and stores `quote` + occurrence), or `--file F` for a file comment. A quote found more than once without `--occurrence` exits `2` (AGENT-2).
-  - `git`: `--sha S --file F --side new|old --lines A-B`, or `--sha S --file F` for a file comment.
+  - `git`: `--file F --side old|new --lines A[-B] [--sha S]` for a line comment, or `--file F [--sha S]` for a file comment. Omit `--sha` for the combined branch diff.
   - No anchor: a comment on the whole review (CORE-9).
 - `thread add` accepts `--key K` (idempotent upsert; same key with different content updates while no replies, else exit `5`) and optional `--source NAME`.
 - `thread list` accepts `--author reviewer|agent`, `--waiting`, `--status`, `--severity`.
@@ -226,6 +232,8 @@ Each pointer file `rv_42.review` holds only `{"v":1,"id":42}`. If a pointer file
 
 ### 4.2 Data model
 
+The current SQLite schema is v3 (`SCHEMA_VERSION = 3`). Combined line anchors use `thread.sha IS NULL`; per-commit anchors store the commit SHA. Combined viewed marks use `viewed.sha = ''`, the same value as document marks, and store a fingerprint of the file's combined diff.
+
 ```sql
 CREATE TABLE review (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -294,7 +302,8 @@ CREATE TABLE thread (
             AND side IS NULL AND line_start IS NULL AND line_end IS NULL) OR
         (anchor = 'text'   AND path IS NOT NULL AND quote IS NOT NULL AND at IS NOT NULL
             AND sha IS NULL AND side IS NULL AND line_start IS NULL AND line_end IS NULL) OR
-        (anchor = 'lines'  AND path IS NOT NULL AND sha IS NOT NULL AND side IS NOT NULL
+        -- v3: sha may be NULL for combined branch diff (base..HEAD) or non-NULL for a commit
+        (anchor = 'lines'  AND path IS NOT NULL AND side IS NOT NULL
             AND line_start IS NOT NULL AND line_end IS NOT NULL AND line_start <= line_end)
     )
 );
@@ -317,7 +326,7 @@ CREATE INDEX idx_message_thread ON message (review_id, thread_n, id);
 
 CREATE TABLE viewed (
     review_id   INTEGER NOT NULL REFERENCES review(id) ON DELETE CASCADE,
-    sha         TEXT NOT NULL DEFAULT '', -- '' for doc reviews
+    sha         TEXT NOT NULL DEFAULT '', -- '' for doc reviews and git combined-diff marks
     path        TEXT NOT NULL,
     fingerprint TEXT NOT NULL,
     viewed_at   INTEGER NOT NULL,
@@ -357,14 +366,15 @@ Write rules (CLI-5):
 6. `event.id` is `AUTOINCREMENT`, so ids are never reused.
 7. `refresh` writes only what actually changed, so running it twice adds no duplicate events.
 
-Migrations (NFR-5): forward-only by `PRAGMA user_version`. Opening an older database migrates it forward; a database newer than the binary exits `1` with an upgrade hint.
+Migrations (NFR-5) run forward by `PRAGMA user_version`: v1 moves to v2, then `v3.sql` relaxes the line anchor check without changing existing threads, messages, or viewed marks. A database newer than the binary exits `1` with an upgrade hint.
 
 ### 4.3 Anchors
 
 | Target | Stored | When the source changes (`refresh`) |
 |---|---|---|
 | `doc` | `path`, `quote`, `at` (UTF-8 byte offset), `document.hash`, and normalized text at last anchoring in `document.text` | Map the old `at` through a line diff of `document.text` and the new text; pick the occurrence of `quote` nearest to it; found: update `at`, `outdated = 0`; not found: `outdated = 1`, keep the quote. Then store the new text and hash. |
-| `git` | `sha`, `path`, `side`, `line_start`, `line_end`, the anchored lines as `quote`, and the commit's `patch_id` | A commit never changes. After a rebase, map old to new commits by `git patch-id`: same patch, move the thread and viewed marks to the new sha; different patch, find the anchored lines by content in the new commit, else `outdated = 1`. |
+| Combined git diff | `path`, `side`, `line_start`, `line_end`, and the anchored lines as `quote`; `sha` is `NULL` | `diff::find_lines` searches the refreshed `merge-base(base, head)..head` diff. A match updates the range and clears `outdated`; no match sets `outdated = 1` and keeps the quote. |
+| Per-commit git diff | The same line fields plus a commit SHA; commits record a `patch_id` | A matching patch ID moves threads and viewed marks to the rewritten commit. Otherwise, refresh searches for the anchored lines in the replacement commit and marks the thread outdated if they are gone. |
 
 Text handling: the CLI and the plugin read files the same way (UTF-8, `\r\n` turned into `\n`, BOM dropped) before computing quotes, byte offsets, blocks, and hashes.
 
@@ -624,9 +634,9 @@ sequenceDiagram
 
     Git-->>Watch: HEAD, refs or packed-refs changed
     Watch->>Watch: refresh rv_42
-    Watch->>DB: new commits, re-map rewritten ones by patch-id, move threads and viewed marks, outdated where lines are gone
+    Watch->>DB: new commits, re-anchor combined threads, re-map rewritten commits by patch-id, move threads and viewed marks, outdated where lines are gone
     Watch-->>Host: events + commits-changed
-    Host->>Host: commit list updated, new commits unviewed
+    Host->>Host: update the active diff and file tree; unfold files whose viewed mark no longer matches
 ```
 
 ### 7.6 ⌘P
@@ -699,7 +709,7 @@ Colors come from Tern's highlight API (`cx.session:annotate`): a `tone` per note
 | `o` | Threads | Open the thread's place in Tern's editor | Same |
 | `y` | Threads | Copy thread reference (`rv_42#c5`) | Same |
 | `f` | Filter | Filter menu: `all`, `agent only`, `open only`, `blocking only` | Same |
-| `v` / `V` | Review | Mark file viewed / all files viewed | Mark file viewed / all files of the commit viewed |
+| `v` / `V` | Review | Mark file viewed / all files viewed | Mark file viewed (auto-folds) / all files of the active scope viewed |
 | `s` | Review | Send round | Send round |
 | `h` / `?` | Review | Toggle help popup | Toggle help popup |
 | ⌘P / ⌘F | Tern | Review file picker / Tern's find | Review file picker / Tern's find |
@@ -726,8 +736,8 @@ The goal is the full product, MUST and SHOULD; no throwaway spike. The CLI comes
 | Milestone | Scope | Requirements |
 |---|---|---|
 | 1. `trv` CLI | Contract crate, central `reviews.db`, review, thread, draft, round, viewed, config, prune, skill, schema, watch; doc and git anchors with refresh and patch-id mapping; `SKILL.md` | CORE (except 15), AGENT, DOC (CLI side), GIT (CLI side), CLI, SKILL, LIFE |
-| 2. Tern plugin | `review-doc` and `review-git` host-view blocks, routing, watcher manager, highlights, keys, agent asks, palette and overrides | DOC, GIT (MUST), TERN |
-| 3. Complete product | Suggested changes, side-by-side, since last look, non-Markdown files | CORE-15, GIT-6, GIT-7, DOC-7 |
+| 2. Tern plugin | `review-doc` and `review-git` host views, combined and per-commit scopes, Since last look, unified and split diffs, file tree, routing, watcher, highlights, keys, agent asks, palette and overrides | DOC, GIT, TERN |
+| 3. Complete product | Suggested changes and non-Markdown files | CORE-15, DOC-7 |
 | 4. Release | MIT license, README with install steps, CI (Rust tests, Luau checks), release binaries, plugin install from git | NFR-4, NFR-6 |
 
 ## 10. Tern facts used (checked)
@@ -791,6 +801,7 @@ The goal is the full product, MUST and SHOULD; no throwaway spike. The CLI comes
 | DOC-7 | 2.1 (`review-doc`), CLI.md section 8 (code blocks of 50 lines) |
 | GIT-1, GIT-2, GIT-3, GIT-4, GIT-5, GIT-8 | 2.1 (`review-git`), 3.1, 4.3, 7.5, 8, 9, 11 (questions 5, 6) |
 | GIT-6, GIT-7 | 2.1 (`review-git`), CLI.md section 8 (`review seen`, `--since-last-look`) |
+| GIT-9, GIT-10 | 2.1 (`review-git`, `split` + `tree` sidebar, auto-fold), 4.2 (schema v3), 4.3 (combined refresh), CLI.md section 8 |
 | TERN-1, TERN-2 | 2.1, 8 |
 | TERN-3, TERN-5 | 7.6 |
 | TERN-4, TERN-6 | 4.1, 7.1 |
@@ -798,6 +809,7 @@ The goal is the full product, MUST and SHOULD; no throwaway spike. The CLI comes
 | TERN-12, TERN-13, TERN-14 | 2.1, 8 (`n`/`N`, `f`, `h`/`?`) |
 | TERN-15, TERN-16, TERN-17 | 2.1, 7.3, 7.3b, 8 (⌥⌘R, `x`/`X`) |
 | TERN-18, TERN-19 | 7.3b (card buttons), 8.1 (colors) |
+| TERN-20 | 2.1 (`font = "sans"`, `ui_kit.luau`, primary action, segmented tabs, `dock`, chunked split diff) |
 | CLI-1, CLI-2, CLI-3, CLI-4, CLI-5, CLI-6, CLI-7, CLI-8, CLI-9, CLI-10, CLI-11, CLI-12, CLI-13 | 2.2, 4.1, 4.2, CLI.md |
 | SKILL-1, SKILL-2, SKILL-3, SKILL-4, SKILL-5, SKILL-6 | 2.3 |
 | LIFE-1, LIFE-4 | 4.1 |

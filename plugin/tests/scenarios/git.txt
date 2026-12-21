@@ -1,20 +1,34 @@
-# 2.11: code review block: commits, line comments, the agent thread, side by side.
+# 2.11: code review block: combined diff default, commits scope, line comments, viewed, multi-line selection.
 ! tern open /tmp/trv-e2e/repo/.tern-review/rv_2.review && sleep 1.5
-plugins expect "add lib"
-# First commit: comment on new line 3 with j j j c.
+plugins expect "feature vs main"
+plugins expect "fn c() {}"
+# Combined diff: comment on line 3 with j j c.
 key j
+key j
+key c
+type "combined note"
+key Enter
+! sleep 1.5 && "$TRV" --as reviewer thread list rv_2 | jq -e '.threads[] | select(.anchor.sha == null and .messages[0].body == "combined note")' >/dev/null
+# Mark lib.rs viewed in combined diff, then unmark.
+key v
+! sleep 1.5 && "$TRV" --as reviewer viewed list rv_2 | jq -e '.marks[] | select(.path == "lib.rs" and .sha == null and .viewed == true)' >/dev/null
+key v
+! sleep 1.5 && "$TRV" --as reviewer viewed list rv_2 | jq -e '([.marks[] | select(.path == "lib.rs" and .sha == null and .viewed == true)] | length) == 0' >/dev/null
+# Switch to Commits scope (Commit 1: "add lib") and comment on line 3.
+key ]
+! sleep 1.5
+plugins expect "add lib"
 key j
 key j
 key c
 type "rename c"
 key Enter
-! sleep 1.5 && "$TRV" --as reviewer thread list rv_2 | jq -e '.threads[] | select(.anchor.quote == "fn c() {}" and .anchor.side == "new" and .messages[0].body == "rename c")' >/dev/null
-# Next commit shows the agent thread under its line.
+! sleep 1.5 && "$TRV" --as reviewer thread list rv_2 | jq -e '.threads[] | select(.anchor.sha != null and .anchor.quote == "fn c() {}" and .anchor.side == "new" and .messages[0].body == "rename c")' >/dev/null
+# Next commit ("fill b") shows the agent thread under its line.
 key ]
-! sleep 1
+! sleep 1.5
 plugins expect "todo! in b"
 # Shift+Down extends the selection to two lines.
-key k
 key j
 key j
 key Shift+Down
@@ -22,7 +36,7 @@ key c
 type "two lines"
 key Enter
 ! sleep 1.5 && "$TRV" --as reviewer thread list rv_2 | jq -e '.threads[] | select(.messages[0].body == "two lines" and .anchor.line_end == .anchor.line_start + 1)' >/dev/null
-# Back to the first commit.
+# Back to Commit 1.
 key [
-! sleep 1
+! sleep 1.5
 plugins expect "rename c"

@@ -95,19 +95,31 @@ fn targets(ctx: &Ctx, row: &ReviewRow, args: &ViewedArgs) -> Result<Vec<(String,
                 .collect()
         }
         ReviewKind::Git => {
-            let raw = args.sha.as_deref().ok_or_else(|| TrvError::invalid("code reviews need --sha S"))?;
-            let shas: Vec<String> = commit_rows(ctx.store.conn(), row.id)?.into_iter().map(|c| c.sha).collect();
-            let sha = crate::git::Git::match_sha(&shas, raw)?.to_string();
-            let files = ctx.git.commit_diff(Path::new(&row.root), &sha)?;
+            let (sha_key, files, not_found_msg) = match args.sha.as_deref() {
+                Some(raw) => {
+                    let shas: Vec<String> = commit_rows(ctx.store.conn(), row.id)?.into_iter().map(|c| c.sha).collect();
+                    let sha = crate::git::Git::match_sha(&shas, raw)?.to_string();
+                    let files = ctx.git.commit_diff(Path::new(&row.root), &sha)?;
+                    let msg = format!("commit {}", &sha[..12.min(sha.len())]);
+                    (sha, files, msg)
+                }
+                None => {
+                    let (Some(base), Some(head)) = (row.base.as_deref(), row.head.as_deref()) else {
+                        return Err(TrvError::internal("code review is missing base or head"));
+                    };
+                    let files = ctx.git.combined_diff(Path::new(&row.root), base, head)?;
+                    (String::new(), files, row.rv())
+                }
+            };
             if let Some(w) = &want
                 && !files.iter().any(|f| &f.path == w)
             {
-                return Err(TrvError::not_found(format!("file '{w}' is not changed in commit {}", &sha[..12.min(sha.len())])));
+                return Err(TrvError::not_found(format!("file '{w}' is not changed in {not_found_msg}")));
             }
             Ok(files
                 .iter()
                 .filter(|f| want.as_ref().is_none_or(|w| *w == f.path))
-                .map(|f| (sha.clone(), f.path.clone(), diff::fingerprint(f)))
+                .map(|f| (sha_key.clone(), f.path.clone(), diff::fingerprint(f)))
                 .collect())
         }
     }
@@ -149,8 +161,16 @@ pub fn set(ctx: &mut Ctx, row: &ReviewRow, args: ViewedArgs, on: bool) -> Result
     Ok(ViewedChanged { review: row.rv(), files: items.into_iter().map(|i| i.1).collect(), sha })
 }
 
-pub fn list(ctx: &Ctx, row: &ReviewRow, limit: Option<usize>, cursor: Option<&str>) -> Result<ViewedList> {
+pub fn list(ctx: &Ctx, row: &ReviewRow, sha_filter: Option<&str>, limit: Option<usize>, cursor: Option<&str>) -> Result<ViewedList> {
     let conn = ctx.store.conn();
+    let only_sha = match (row.kind, sha_filter) {
+        (ReviewKind::Doc, Some(_)) => return Err(TrvError::invalid("--sha is only for code reviews")),
+        (ReviewKind::Git, Some(raw)) => {
+            let shas: Vec<String> = commit_rows(conn, row.id)?.into_iter().map(|c| c.sha).collect();
+            Some(crate::git::Git::match_sha(&shas, raw)?.to_string())
+        }
+        _ => None,
+    };
     let mut st = conn
         .prepare("SELECT sha, path, fingerprint, viewed_at FROM viewed WHERE review_id = ?1 ORDER BY sha, path")
         .map_err(sql_err)?;
@@ -160,11 +180,30 @@ pub fn list(ctx: &Ctx, row: &ReviewRow, limit: Option<usize>, cursor: Option<&st
         .collect::<Result<Vec<_>, _>>()
         .map_err(sql_err)?;
     let docs = if row.kind == ReviewKind::Doc && !row.orphaned() { doc_status(ctx, row)? } else { vec![] };
+    let mut combined_diff: Option<Vec<FileDiff>> = None;
     let mut diffs: HashMap<String, Vec<FileDiff>> = HashMap::new();
     let mut out = Vec::new();
     for (sha, path, fp, at) in rows {
+        if let Some(want) = &only_sha
+            && sha != *want
+        {
+            continue;
+        }
         let viewed = if sha.is_empty() {
-            docs.iter().any(|d| d.path == path && d.current.as_deref() == Some(fp.as_str()))
+            match row.kind {
+                ReviewKind::Doc => docs.iter().any(|d| d.path == path && d.current.as_deref() == Some(fp.as_str())),
+                ReviewKind::Git if row.orphaned() => false,
+                ReviewKind::Git => {
+                    let cd = combined_diff.get_or_insert_with(|| {
+                        row.base
+                            .as_deref()
+                            .zip(row.head.as_deref())
+                            .and_then(|(b, h)| ctx.git.combined_diff(Path::new(&row.root), b, h).ok())
+                            .unwrap_or_default()
+                    });
+                    cd.iter().any(|f| f.path == path && diff::fingerprint(f) == fp)
+                }
+            }
         } else if row.orphaned() {
             false
         } else {

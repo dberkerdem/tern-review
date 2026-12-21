@@ -245,3 +245,154 @@ fn missing_origin_head_needs_base() {
     let r = env.trv_at(&repo, &["review", "create", "--base", "main"]).ok();
     assert_eq!(r["review"]["head"].as_str().unwrap().len(), 40, "detached head stores the sha");
 }
+
+#[test]
+fn combined_diff_show_stats_and_validation() {
+    let env = Env::new();
+    let (repo, rv) = code_repo(&env);
+    let sha = commits(&env, &rv)[1]["sha"].as_str().unwrap().to_string();
+
+    // Default show includes combined_files with additions/deletions, omits combined_diff.
+    let s = env.trv(&["review", "show", &rv]).ok();
+    assert!(s.get("combined_diff").is_none());
+    let cf = s["combined_files"].as_array().unwrap();
+    assert_eq!(cf.len(), 1);
+    assert_eq!(cf[0]["path"], "src/lib.rs");
+    assert_eq!(cf[0]["additions"], 4);
+    assert_eq!(cf[0]["deletions"], 0);
+    assert_eq!(cf[0]["viewed"], false);
+    assert_eq!(s["commits"][1]["files"][0]["additions"], 2);
+    assert_eq!(s["commits"][1]["files"][0]["deletions"], 1);
+
+    // --combined includes combined_diff.
+    let c = env.trv(&["review", "show", &rv, "--combined"]).ok();
+    let cd = c["combined_diff"].as_array().unwrap();
+    assert_eq!(cd.len(), 1);
+    assert_eq!(cd[0]["path"], "src/lib.rs");
+    assert_eq!(cd[0]["hunks"][0]["lines"].as_array().unwrap().len(), 4);
+
+    // --combined and --sha are mutually exclusive (exit 2).
+    env.trv(&["review", "show", &rv, "--combined", "--sha", &sha[..7]]).fails(2);
+
+    // --combined on a doc review is exit 2.
+    let doc_rv = env.doc_review(&repo, "notes.md", "# Notes\n");
+    env.trv(&["review", "show", &doc_rv, "--combined"]).fails(2);
+}
+
+#[test]
+fn combined_diff_thread_add_relocate_outdated_and_apply() {
+    let env = Env::new();
+    let (repo, rv) = code_repo(&env);
+
+    // Reject out-of-hunk lines with exit 2 and --combined hint.
+    let e = env
+        .trv(&["thread", "add", &rv, "--file", "src/lib.rs", "--side", "new", "--lines", "9-9", "--body", "out"])
+        .fails(2);
+    assert!(e["hint"].as_str().unwrap().contains("--combined"));
+
+    // Add combined-diff thread (no --sha) with a suggestion.
+    let t = env
+        .trv_at(
+            &repo,
+            &[
+                "thread",
+                "add",
+                "--file",
+                "src/lib.rs",
+                "--side",
+                "new",
+                "--lines",
+                "2-2",
+                "--suggestion",
+                "fn b() { 42 }",
+                "--body",
+                "implement b",
+            ],
+        )
+        .ok();
+    assert!(t["thread"]["anchor"]["sha"].is_null());
+    assert_eq!(t["thread"]["anchor"]["quote"], "fn b() { todo!() }");
+    assert_eq!(t["thread"]["anchor"]["line_start"], 2);
+    assert_eq!(t["thread"]["anchor"]["line_end"], 2);
+
+    // A new commit shifts lines down: refresh relocates the combined thread.
+    env.commit(
+        &repo,
+        "src/lib.rs",
+        "// header\nfn a() {}\nfn b() { todo!() }\nfn c() {}\nfn d() {}\n",
+        "add header",
+    );
+    let s = env.trv(&["review", "show", &rv, "--refresh"]).ok();
+    assert_eq!(s["threads"][0]["anchor"]["line_start"], 3);
+    assert_eq!(s["threads"][0]["anchor"]["line_end"], 3);
+    assert_eq!(s["threads"][0]["outdated"], false);
+
+    // Apply suggestion on the combined thread (sha: None) edits working tree.
+    let applied = env.trv(&["--as", "reviewer", "thread", "apply", &rv, "c1"]).ok();
+    assert!(applied["thread"]["applied_at"].is_string());
+    let disk = std::fs::read_to_string(repo.join("src/lib.rs")).unwrap();
+    assert!(disk.contains("fn b() { 42 }"));
+
+    // Commit the edit: anchored quote is gone -> refresh marks thread outdated.
+    env.git(&repo, &["commit", "-qam", "apply b"]);
+    let s = env.trv(&["review", "show", &rv, "--refresh"]).ok();
+    assert_eq!(s["threads"][0]["outdated"], true);
+
+    // Bring the quote back: refresh clears outdated.
+    env.commit(
+        &repo,
+        "src/lib.rs",
+        "// header\nfn a() {}\nfn b() { todo!() }\nfn c() {}\nfn d() {}\n",
+        "revert b",
+    );
+    let s = env.trv(&["review", "show", &rv, "--refresh"]).ok();
+    assert_eq!(s["threads"][0]["outdated"], false);
+    assert_eq!(s["threads"][0]["anchor"]["line_start"], 3);
+}
+
+#[test]
+fn combined_diff_viewed_marks_and_since_last_look() {
+    let env = Env::new();
+    let (repo, rv) = code_repo(&env);
+    let sha1 = commits(&env, &rv)[0]["sha"].as_str().unwrap().to_string();
+
+    // Mark combined diff file viewed (no --sha) and also a commit file viewed (with --sha).
+    let set = env.trv(&["--as", "reviewer", "viewed", "set", &rv, "--file", "src/lib.rs"]).ok();
+    assert!(set["sha"].is_null());
+    env.trv(&["--as", "reviewer", "viewed", "set", &rv, "--file", "src/lib.rs", "--sha", &sha1[..7]]).ok();
+
+    let s = env.trv(&["review", "show", &rv]).ok();
+    assert_eq!(s["combined_files"][0]["viewed"], true);
+
+    // viewed list shows both combined (sha: null) and commit marks; --sha filters.
+    let vl = env.trv(&["viewed", "list", &rv]).ok();
+    assert_eq!(vl["marks"].as_array().unwrap().len(), 2);
+    assert!(vl["marks"].as_array().unwrap().iter().any(|m| m["sha"].is_null() && m["viewed"] == true));
+    let vl_sha = env.trv(&["viewed", "list", &rv, "--sha", &sha1[..7]]).ok();
+    assert_eq!(vl_sha["marks"].as_array().unwrap().len(), 1);
+    assert_eq!(vl_sha["marks"][0]["sha"], sha1);
+
+    // Record last look, then add a new commit touching another file and src/lib.rs.
+    env.trv(&["--as", "reviewer", "review", "seen", &rv]).ok();
+    env.commit(&repo, "src/extra.rs", "pub fn e() {}\n", "add extra");
+    let s = env.trv(&["review", "show", &rv, "--refresh", "--combined", "--since-last-look"]).ok();
+    let cf = s["combined_files"].as_array().unwrap();
+    assert_eq!(cf.len(), 1);
+    assert_eq!(cf[0]["path"], "src/extra.rs");
+    assert_eq!(s["combined_diff"].as_array().unwrap()[0]["path"], "src/extra.rs");
+
+    // Full combined_files still has src/lib.rs viewed (unchanged by the extra commit).
+    let full = env.trv(&["review", "show", &rv]).ok();
+    let lib = full["combined_files"].as_array().unwrap().iter().find(|f| f["path"] == "src/lib.rs").unwrap();
+    assert_eq!(lib["viewed"], true);
+
+    // Modifying src/lib.rs in a new commit auto-clears its combined viewed mark.
+    env.commit(&repo, "src/lib.rs", "fn a() {}\nfn b() { 1 }\nfn c() {}\nfn d() {}\n", "edit lib");
+    let after = env.trv(&["review", "show", &rv, "--refresh"]).ok();
+    let lib = after["combined_files"].as_array().unwrap().iter().find(|f| f["path"] == "src/lib.rs").unwrap();
+    assert_eq!(lib["viewed"], false);
+
+    // Unset combined viewed mark works cleanly.
+    let unset = env.trv(&["--as", "reviewer", "viewed", "unset", &rv, "--all"]).ok();
+    assert!(unset["sha"].is_null());
+}

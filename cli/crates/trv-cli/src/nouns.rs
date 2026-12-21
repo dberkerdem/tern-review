@@ -95,8 +95,11 @@ pub enum ReviewVerb {
         #[arg(long)]
         refresh: bool,
         /// Include the parsed diff of this commit (code reviews).
-        #[arg(long, value_name = "SHA")]
+        #[arg(long, value_name = "SHA", conflicts_with = "combined")]
         sha: Option<String>,
+        /// Include the parsed combined branch diff (code reviews).
+        #[arg(long)]
+        combined: bool,
         /// Only commits after the reviewer's last look (code reviews).
         #[arg(long)]
         since_last_look: bool,
@@ -145,9 +148,9 @@ fn review(run: &Run, verb: ReviewVerb, notes: &mut Vec<String>) -> Result<Value>
             &mut ctx,
             review::ListArgs { all, state, file, limit: paging.limit, cursor: paging.cursor },
         )?),
-        ReviewVerb::Show { rv, refresh, sha, since_last_look } => {
+        ReviewVerb::Show { rv, refresh, sha, combined, since_last_look } => {
             let row = review::resolve(&mut ctx, rv.as_deref())?;
-            to_value(review::show(&mut ctx, row, refresh, sha.as_deref(), since_last_look)?)
+            to_value(review::show(&mut ctx, row, refresh, sha.as_deref(), combined, since_last_look)?)
         }
         ReviewVerb::Seen { rv } => {
             ctx.require_reviewer("review seen")?;
@@ -202,13 +205,13 @@ pub struct AnchorArgs {
     /// Half-open UTF-8 byte range A-B of the normalized file text (document reviews).
     #[arg(long, value_name = "A-B")]
     pub range: Option<String>,
-    /// Commit of a code review (4+ hex digits).
+    /// Commit of a code review (4+ hex digits; omit for combined branch diff).
     #[arg(long, value_name = "S")]
     pub sha: Option<String>,
     /// Side of the diff for --lines.
     #[arg(long, value_enum)]
     pub side: Option<Side>,
-    /// Line range A-B on --side, inside the commit's diff hunks.
+    /// Line range A-B on --side, inside the diff hunks.
     #[arg(long, value_name = "A-B")]
     pub lines: Option<String>,
 }
@@ -465,10 +468,10 @@ pub struct ViewedTarget {
     rv: Option<String>,
     #[arg(long, value_name = "F", conflicts_with = "all", required_unless_present = "all")]
     file: Option<String>,
-    /// Every file (of the commit, for code reviews).
+    /// Every file (of the commit or combined diff, for code reviews).
     #[arg(long)]
     all: bool,
-    /// Commit (code reviews).
+    /// Commit (code reviews; omit for combined branch diff).
     #[arg(long, value_name = "S")]
     sha: Option<String>,
 }
@@ -483,6 +486,9 @@ pub enum ViewedVerb {
     #[command(visible_alias = "ls")]
     List {
         rv: Option<String>,
+        /// Filter to marks of one commit (code reviews).
+        #[arg(long, value_name = "S")]
+        sha: Option<String>,
         #[command(flatten)]
         paging: Paging,
     },
@@ -501,9 +507,9 @@ fn viewed_cmd(run: &Run, verb: ViewedVerb, notes: &mut Vec<String>) -> Result<Va
             let row = review::resolve(&mut ctx, t.rv.as_deref())?;
             to_value(viewed::set(&mut ctx, &row, viewed::ViewedArgs { file: t.file, all: t.all, sha: t.sha }, false)?)
         }
-        ViewedVerb::List { rv, paging } => {
+        ViewedVerb::List { rv, sha, paging } => {
             let row = review::resolve(&mut ctx, rv.as_deref())?;
-            to_value(viewed::list(&ctx, &row, paging.limit, paging.cursor.as_deref())?)
+            to_value(viewed::list(&ctx, &row, sha.as_deref(), paging.limit, paging.cursor.as_deref())?)
         }
     };
     notes.append(&mut ctx.notes);

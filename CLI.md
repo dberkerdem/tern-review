@@ -53,13 +53,17 @@ Short aliases for the nouns used most: `r` (review), `t` (thread).
 
 ```sh
 trv review create --base origin/main                            # code review of this branch
-trv review create --base origin/main --agent-command "claude"   # code review pinned to an agent command
+trv review create --base origin/main --agent-command "my-agent" # code review pinned to an agent command
 trv review create --doc docs/design.md                          # document review (inside git; outside needs docs.outside_git)
 trv review create --doc docs/design.md --reuse                  # same, but return the active review of this file if one exists
 trv review list --file docs/design.md                           # active reviews that include this file
-trv thread add rv_42 --key null-check-login --sha 9c1e --file src/auth.rs --side new --lines 40-44 \
+trv review show rv_42 --combined                                # combined branch diff (base..HEAD)
+trv thread add rv_42 --key null-check-login --file src/auth.rs --side new --lines 40-44 \
+    --severity blocking --source reviewer-agent --body "login() unwraps a missing user"
+trv thread add rv_42 --key null-check-commit --sha 9c1e --file src/auth.rs --side new --lines 40-44 \
     --severity blocking --source reviewer-agent --body "login() unwraps a missing user"
 trv thread add rv_43 --as reviewer --file docs/design.md --range 120-168 --body-file -
+trv viewed set rv_42 --as reviewer --file src/auth.rs            # mark file viewed on the combined diff
 trv review path rv_42                                           # pointer file; open it with `tern open`
 trv thread list rv_42 --waiting                                 # what the agent must answer
 trv thread list rv_42 --author agent --status open --severity blocking
@@ -250,18 +254,23 @@ Deleting a worktree leaves its reviews in `reviews.db`; reads report `"orphaned"
 A review may store one optional `agent_command` string so other tools can route questions to their own agent:
 
 ```sh
-trv review create ... --agent-command CMD
-trv review pin RV --command CMD
-trv review pin RV --clear
+trv review create --base origin/main --agent-command my-agent
+trv review pin rv_42 --command my-agent
+trv review pin rv_42 --clear
 ```
 
 ## 8. Contract for the Tern plugin
 
-The plugin is a normal client: it calls `trv` with `--json --as reviewer` and reads payloads. Two things exist mainly for it:
-- `trv watch`: long-running; reads `watch rv_42 --since N` / `unwatch rv_42` lines on stdin, prints one JSON event per line on stdout, exits when stdin closes. Its line format is part of `trv schema` (`watch_events`).
-- `trv review show RV --sha S`: for a `git` review, adds the parsed hunks of that commit (`git diff --no-ext-diff --no-color -U3 S^ S`; a root commit diffs against the empty tree, a merge commit against its first parent): `diff: [{path, old_path, status, hunks: [{old_start, old_lines, new_start, new_lines, header, lines: [{kind, old, new, text}]}]}]` with `kind` one of `context`, `add`, `del`. `thread add --lines` is checked against exactly these hunks: each line must exist on that side (added or context for `new`, removed or context for `old`). The plugin never runs git for diffs.
+The plugin calls `trv` with `--json --as reviewer`. It reads diffs from the CLI and never runs git for them.
+- `trv watch`: reads `watch rv_42 --since N` / `unwatch rv_42` lines on stdin, prints one JSON event per line on stdout, and exits when stdin closes. See `watch_events` in `trv schema`.
+- `trv review show RV [--refresh] [--sha S] [--combined] [--since-last-look]`:
+  - For git reviews, `ReviewShow.combined_files` is a list of `CommitFile` records for `merge-base(base, head)..head`. With `--since-last-look` and an existing `last_look`, the range is `last_look..head` instead. Each `CommitFile`, whether combined or per-commit, has `additions: u32` and `deletions: u32` (both zero for binary or empty diffs).
+  - `--combined` adds `ReviewShow.combined_diff`, a list of `FileDiff` records with parsed hunks for the same range. Both `combined_files` and `combined_diff` are omitted when not populated.
+  - `--sha S` adds `diff` to that commit: `git diff --no-ext-diff --no-color -U3 S^ S`. A root commit diffs against the empty tree; a merge commit diffs against its first parent. Combining `--sha` with `--combined`, or using `--combined` on a document review, exits `2`.
+  - Each `FileDiff` has `path`, `old_path`, `status`, and `hunks`. A hunk has `old_start`, `old_lines`, `new_start`, `new_lines`, `header`, and `lines`. A line has `kind` (`context`, `add`, or `del`), `old`, `new`, and `text`.
+- `trv viewed set RV (--file F | --all) [--sha S]` and `trv viewed unset RV (--file F | --all) [--sha S]`: for git reviews, omit `--sha` to act on the full combined branch diff. Its marks are stored with `viewed.sha = ''` and fingerprinted against each file's combined diff. Pass `--sha S` to act on that commit. `trv viewed list RV [--sha S]` lists combined marks (`"sha": null`) and per-commit marks by default, or only marks for `S` when given.
 - `trv review show RV --refresh`: re-anchors before returning everything the block needs in one call. For each document in a `doc` review, the payload includes `blocks: [{"id": "b1", "from": 0, "to": 142, "text": "..."}]` — the document split into top-level Markdown blocks (paragraphs, lists, code, tables, Mermaid fences, headings) with their UTF-8 source byte ranges, parsed with `pulldown-cmark`. Reference-style link definitions and footnote definitions used by a block are appended to that block's `text` so it renders correctly alone. Media files (images, PDF, audio, video, 3D models, by extension) have `media: true` and no blocks; they take only file comments, and their hash follows their bytes. Other files that are not Markdown (`.md`, `.markdown`, `.mdx`) are split into blocks of 50 lines, each wrapped in a code fence named after the file extension; `offset` is the length of the fence line, so source byte `from + k` is `text` byte `offset + k` (0 for Markdown). The payload also carries `cursor`, the highest event id, to pass to `watch --since`.
-- `trv review seen RV` records the newest commit of a `git` review as the reviewer's last look (by patch id, so a rebase keeps it). `review show` then returns `last_look` (that commit's current sha), and `--since-last-look` returns only the commits after it (all commits when there is no last look).
+- `trv review seen RV` records the newest commit of a git review as the reviewer's last look, by patch id so a rebase keeps it. `review show` returns its current SHA as `last_look`. `--since-last-look` limits the commit list to commits after it and uses the shorter combined range above. Without a last look, it uses the full range.
 - `trv thread apply RV cN [--dry-run]` writes the thread's `suggestion` over its quote (`doc`, keeping the file's BOM and `\r\n`) or over its new-side lines in the working tree (`git`). It exits `5` when the file no longer holds the anchored text, or when the thread was already applied (`applied_at` is set); a thread without a suggestion exits `2`. A `doc` file is re-anchored in the same command.
 
 `watch` stdout lines, one JSON object each:
@@ -301,7 +310,8 @@ Always JSON, exit `0`, no side effects, needs no checkout. Generated from the cl
 ## 10. Input
 
 - Text goes in `--body TEXT` or `--body-file PATH` (`-` = stdin). The plugin always uses `--body-file -`, so no text is ever an argv word.
-- Anchors are typed flags (`--file`, `--quote`, `--occurrence`, `--range A-B`, `--sha`, `--side`, `--lines A-B`), never free-form strings to parse. For `doc` reviews, `--range A-B` is half-open `[A, B)` in UTF-8 bytes of the **normalized** file text (`\r\n` turned into `\n`, BOM dropped; the same text `review show` blocks use): the CLI reads the quote from that span, checks it, and stores `quote` plus its occurrence (when only a caret line is given, the plugin passes that line's byte range). `A` and `B` must be on character boundaries with `A < B <= length`, and a quote of only whitespace is rejected (exit `2`). `--occurrence K` is 1-based.
+- Anchors use typed flags. For document reviews, `--range A-B` is half-open `[A, B)` in UTF-8 bytes of the normalized text (`\r\n` turned into `\n`, BOM dropped). The CLI reads, checks, and stores the quote and its occurrence. The plugin uses the caret line's byte range if no text is selected. `A` and `B` must be character boundaries with `A < B <= length`; a whitespace-only quote exits `2`. `--occurrence K` is 1-based.
+- For git line anchors, use `trv thread add RV --file F --side old|new --lines A[-B] [--sha S]` with a body. Omit `--sha` to anchor to the full combined branch diff (`sha: null`); pass `--sha S` to anchor to that commit. Every selected line must be in a hunk on its side: removed or context on `old`, added or context on `new`. Refresh updates a combined thread's line range when its quote moves, marks it outdated if the quote is gone, and clears that flag if the quote returns.
 - A `doc` text anchor is read from the file as it is now. When the file changed since the last refresh, `thread add` re-anchors that file's threads in the same write first, so every offset refers to the same text.
 - `thread add` accepts `--key K` (idempotent upsert: same key with same content is a no-op; same key with different content updates the thread while it has no replies, else exit `5`) and optional `--source NAME` (agent name).
 - `thread list` accepts filters: `--author reviewer|agent`, `--waiting`, `--status draft|open|resolved`, `--severity question|nit|blocking`.

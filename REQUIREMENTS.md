@@ -21,7 +21,7 @@ How a review is started, pre-review summaries, review guides, reviewer personas,
 | Target | Reviewed | Comment anchor | Built |
 |---|---|---|---|
 | `doc` | One file or an ordered list of files | file + quoted text + offset + file hash | First |
-| `git` | A range (PR, branch vs. base), one commit at a time | commit + file + side (old/new) + line range | Second |
+| `git` | A PR or branch, compared with its merge base by default; switch to a commit or Since last look | file + side (old/new) + line range (combined diff or specific commit) | Second |
 
 ## 4. Functional requirements
 
@@ -55,7 +55,7 @@ MUST = first usable version of that target. SHOULD = later.
 | ID | Requirement | Level |
 |---|---|---|
 | AGENT-1 | An agent can open threads before or during a review: anchor, severity, text, optional suggested change, optional source name, and optional idempotent key. | MUST |
-| AGENT-2 | The CLI rejects a thread whose anchor does not exist or is ambiguous (file not in the review, lines not in the commit's diff, quote not in the file or found more than once without an occurrence number). | MUST |
+| AGENT-2 | The CLI rejects a thread whose anchor does not exist or is ambiguous (file not in the review, lines not in the diff, quote not in the file or found more than once without an occurrence number). | MUST |
 | AGENT-3 | Agent threads show as highlights where the reviewer reads, and as thread cards. | MUST |
 | AGENT-4 | Once a thread has replies, its opening message is never edited; discussion happens in replies. An agent thread with the same `--key` and different content updates only while it has no replies. | MUST |
 
@@ -79,14 +79,16 @@ MUST = first usable version of that target. SHOULD = later.
 
 | ID | Requirement | Level |
 |---|---|---|
-| GIT-1 | A commit list for the range; the diff, threads and viewed marks shown belong to the selected commit. | MUST |
+| GIT-1 | Switch between the combined branch diff, an individual commit, and Since last look. | MUST |
 | GIT-2 | Line-level diff: a line cursor (`j`/`k` or arrows) where `c` comments on the cursor line with nothing selected, `⇧↑`/`⇧↓` extend the range line by line, and mouse drag in the gutter selects lines on the old or new side. | MUST |
-| GIT-3 | Mark a file viewed per commit, or all files of a commit; the mark clears when that file's diff in the commit changes. | MUST |
-| GIT-4 | New commits on the branch appear in the list; rewritten commits (rebase) keep their threads and viewed marks when their patch is the same. Works in linked worktrees. | MUST |
+| GIT-3 | Mark one file or all files viewed in the current scope. A mark clears when that file's diff changes. | MUST |
+| GIT-4 | New commits on the branch appear in the list; combined-diff threads re-anchor against the updated branch diff, and rewritten commits (rebase) keep their per-commit threads and viewed marks when their patch is the same. Works in linked worktrees. | MUST |
 | GIT-5 | Unified view. | MUST |
-| GIT-6 | Side-by-side view. | SHOULD |
-| GIT-7 | Show only what changed since the reviewer's last look. | SHOULD |
-| GIT-8 | A 5,000-line commit diff opens and scrolls without visible lag. | MUST |
+| GIT-6 | Side-by-side view, with threads inline. | MUST |
+| GIT-7 | Since last look shows only the changes after the reviewer's last look, or the full branch diff if there is none. | MUST |
+| GIT-8 | A 5,000-line diff opens and scrolls without visible lag. | MUST |
+| GIT-9 | The combined branch diff (`base..HEAD`, starting at the merge base) is the default. It has its own line anchors and viewed marks, separate from per-commit anchors and marks. | MUST |
+| GIT-10 | A collapsible, resizable file tree shows per-file `+N/-M` counts, viewed checks, and open and unread thread badges. Viewed files fold in the diff and unfold on click or when their diff changes. | MUST |
 
 ### 4.5 Tern integration
 
@@ -110,6 +112,7 @@ MUST = first usable version of that target. SHOULD = later.
 | TERN-17 | Collapse or expand the selected thread (`x`) or all threads (`X`); resolved threads start collapsed, and highlights stay visible while collapsed. | MUST |
 | TERN-18 | Highlight colors by severity (blocking red, question amber, nit gray) and a separate color for resolved threads (green). Agent threads are underlined, the reviewer's are highlighted. Every mark also has a text badge, so color is never the only signal. Colors can be changed in the config. | MUST |
 | TERN-19 | Each thread card has buttons for Resolve/Reopen, Ask and Collapse/Expand, doing the same as their keys. | MUST |
+| TERN-20 | Use Tern's native controls and `font = "sans"` for chrome, with monospace for code, SHAs, counts, and keys. Show one primary action (`Send round (N)` or `Approve`), a Diff/View Options menu, segmented scope and filter tabs, and a bottom `dock` for live agent delivery status and key hints. Split diffs keep threads inline between chunks. | MUST |
 
 ### 4.6 CLI
 
@@ -155,7 +158,7 @@ MUST = first usable version of that target. SHOULD = later.
 | ID | Requirement |
 |---|---|
 | NFR-1 | Local only: no network calls by the plugin or CLI. |
-| NFR-2 | Opening a review shows content in under 500 ms for a document or a commit of 1,000 changed lines. |
+| NFR-2 | Opening a review shows content in under 500 ms for a document review or a code diff of 1,000 changed lines. |
 | NFR-3 | A crash of the plugin or CLI loses at most the text being typed. |
 | NFR-4 | Install: link the plugin folder in Tern, put one binary on `PATH` (or set its path in the plugin), install the skill. |
 | NFR-5 | Database schema has a version number (`user_version`); the CLI migrates older databases forward on open and refuses newer ones. |
@@ -180,3 +183,5 @@ MUST = first usable version of that target. SHOULD = later.
 | plannotator-tui (0.21.1) | Per-commit review in a terminal pane. |
 | A Plannotator fork with review threads (0.28.48) | Thread ids `c1...`, rounds, outcomes `fixed`/`pushback`/`question`, anchors that follow code, outdated flag. Gap: threads only in memory. |
 | GitHub, Gerrit, Reviewable, Graphite, CodeRabbit | Batch-sent drafts, resolve/reopen, suggested changes, per-thread severity, "since last look". |
+| Orca | Branch-wide review, file tree with line counts and viewed checks, and folding viewed files. |
+| Cursor Review | Scope and filter controls, a primary action, and inline threads in split diffs. |

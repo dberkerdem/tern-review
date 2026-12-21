@@ -122,7 +122,7 @@ fn resolve_anchor(ctx: &Ctx, row: &ReviewRow, a: &AddArgs) -> Result<(NewAnchor,
         }
         ReviewKind::Git => {
             if text_flags {
-                return Err(TrvError::invalid("--quote and --range are for document reviews; use --sha --file --side --lines"));
+                return Err(TrvError::invalid("--quote and --range are for document reviews; use --file --side --lines [--sha]"));
             }
             let Some(f) = &a.file else {
                 if git_flags {
@@ -132,10 +132,42 @@ fn resolve_anchor(ctx: &Ctx, row: &ReviewRow, a: &AddArgs) -> Result<(NewAnchor,
             };
             let path = review_path(ctx, row, f);
             let Some(raw_sha) = &a.sha else {
-                if a.side.is_some() || a.lines.is_some() {
-                    return Err(TrvError::invalid("--side and --lines need --sha"));
-                }
-                return Ok((NewAnchor { kind: AnchorKind::File, path: Some(path), ..NewAnchor::review() }, None));
+                let Some(lines) = &a.lines else {
+                    if a.side.is_some() {
+                        return Err(TrvError::invalid("--side goes with --lines"));
+                    }
+                    return Ok((NewAnchor { kind: AnchorKind::File, path: Some(path), ..NewAnchor::review() }, None));
+                };
+                let side = a.side.ok_or_else(|| TrvError::invalid("--lines needs --side new or --side old"))?;
+                let (x, y) = parse_lines(lines)?;
+                let (Some(base), Some(head)) = (row.base.as_deref(), row.head.as_deref()) else {
+                    return Err(TrvError::internal("code review is missing base or head"));
+                };
+                let files = ctx.git.combined_diff(Path::new(&row.root), base, head)?;
+                let Some(fd) = files.iter().find(|d| d.path == path || d.old_path.as_deref() == Some(path.as_str())) else {
+                    return Err(TrvError::not_found(format!("file '{path}' is not changed in {}", row.rv()))
+                        .hint(format!("Run `trv review show {} --combined` to see changed files.", row.rv())));
+                };
+                let quote = diff::quote_lines(fd, side, x, y).ok_or_else(|| {
+                    TrvError::invalid(format!(
+                        "lines {x}-{y} are not all in the diff of {} on the {side} side; comment on changed or context lines",
+                        fd.path
+                    ))
+                    .hint(format!("Run `trv review show {} --combined` to see the hunks.", row.rv()))
+                })?;
+                return Ok((
+                    NewAnchor {
+                        kind: AnchorKind::Lines,
+                        path: Some(fd.path.clone()),
+                        quote: Some(quote),
+                        at: None,
+                        sha: None,
+                        side: Some(side),
+                        line_start: Some(x as i64),
+                        line_end: Some(y as i64),
+                    },
+                    None,
+                ));
             };
             let shas: Vec<String> = commit_rows(ctx.store.conn(), row.id)?.into_iter().map(|c| c.sha).collect();
             let sha = crate::git::Git::match_sha(&shas, raw_sha)?.to_string();

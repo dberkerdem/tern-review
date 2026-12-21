@@ -147,6 +147,26 @@ impl Git {
         Ok(out.stdout_str().trim().to_string())
     }
 
+    /// Diff between two revisions (`from` -> `to`).
+    pub fn range_diff(&self, root: &Path, from: &str, to: &str) -> Result<Vec<FileDiff>> {
+        let out = self.run(
+            root,
+            &["diff", "--no-ext-diff", "--no-color", "-U3", "-M", "--src-prefix=a/", "--dst-prefix=b/", from, to, "--"],
+        )?;
+        Ok(crate::diff::parse(&out))
+    }
+
+    /// Combined diff of `merge-base(base, head)..head` (or `empty_tree..head` if no merge-base).
+    pub fn combined_diff(&self, root: &Path, base: &str, head: &str) -> Result<Vec<FileDiff>> {
+        let head_sha = self.rev(root, head)?;
+        let base_sha = self.rev(root, base)?;
+        let from = match self.merge_base(root, &base_sha, &head_sha)? {
+            Some(mb) => mb,
+            None => self.empty_tree(root)?,
+        };
+        self.range_diff(root, &from, &head_sha)
+    }
+
     /// Diff of one commit against its first parent (the empty tree for a root commit).
     pub fn commit_diff(&self, root: &Path, sha: &str) -> Result<Vec<FileDiff>> {
         let parents = self.run(root, &["rev-list", "--parents", "-n", "1", "--end-of-options", sha])?;
@@ -154,11 +174,7 @@ impl Git {
             Some(p) => p.to_string(),
             None => self.empty_tree(root)?,
         };
-        let out = self.run(
-            root,
-            &["diff", "--no-ext-diff", "--no-color", "-U3", "-M", "--src-prefix=a/", "--dst-prefix=b/", &parent, sha, "--"],
-        )?;
-        Ok(crate::diff::parse(&out))
+        self.range_diff(root, &parent, sha)
     }
 
     /// Full sha of the commit `prefix` among `known` shas.

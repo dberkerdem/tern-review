@@ -17,16 +17,16 @@ flowchart LR
 
 Needs Tern, `git`, and (to build from source) a Rust toolchain.
 
-1. **The `trv` CLI.** Download the archive for your system from the releases page and put `trv` on your `PATH`, or build it:
+1. **The `trv` CLI.** Download the archive for your system from the releases page and put `trv` on your `PATH`, or install it from the repository root:
 
    ```sh
-   cargo install --locked --git https://github.com/dberkerdem/tern-review trv-cli
+   cargo install --locked --path cli/crates/trv-cli
    ```
 
-2. **The Tern plugin.**
+2. **The Tern plugin.** From the repository root:
 
    ```sh
-   tern plugin install github.com/dberkerdem/tern-review/plugin
+   tern plugin link ./plugin
    ```
 
    The plugin finds `trv` through your login shell's `PATH`. If it cannot, write `{"cli_path": "/full/path/to/trv"}` to `kv.json` in the plugin's data folder (macOS: `~/Library/Application Support/Tern/plugin-data/tern-review/`).
@@ -47,7 +47,7 @@ Check it works: in Tern, open a Markdown file of any git repo and press ⌥⌘R.
 | Kind | You review | You comment on |
 |---|---|---|
 | Document | One or more files, Markdown drawn with Mermaid diagrams | Selected text |
-| Code | A PR or branch, one commit at a time | One line or a range of lines in the diff |
+| Code | The combined diff of a PR or branch by default; switch to a commit or Since last look | One line or a range of lines in the diff |
 
 Document review comes first; code review second.
 
@@ -63,12 +63,13 @@ Document review comes first; code review second.
 ### Reading and navigation
 
 - Colors: blocking red, question amber, nit gray, resolved green. Agent threads are underlined, yours are highlighted, and every mark has a badge (`c2 · agent · blocking`). Change them in `config.toml` under `[colors]`.
+- Native Tern controls put the scope, filters, diff options, and one primary action at the top, with agent delivery status and key hints at the bottom.
+- A collapsible, resizable file tree shows line counts, viewed checks, and thread badges. Viewed files fold automatically and unfold on click or when their diff changes.
 - Each thread card has Resolve/Reopen, Ask and Collapse buttons; the keys do the same.
 - Inline thread cards directly under the text they belong to (resolved threads start collapsed); plain keys: `j`/`k` move (threads in docs, line cursor in diffs), `⇧↑`/`⇧↓` extend line selection in diffs, `n`/`N` next/previous agent thread across files and commits (with header buttons and an `agent 3/11` counter), `x`/`X` collapse/expand one or all threads, `J`/`K` files, `[`/`]` commits, `c` comment on selection, `Enter` focus reply field (`Enter` or `Esc` with text saves a draft; `⇧Enter` new line; `d` deletes a draft), `t` cycle severity (new comments start as `question`), `r`/`R` resolve/reopen, `a` ask agent, `o` open in editor, `y` copy ref, `f` filter (`all`, `agent`, `open`, `blocking`), `v` mark viewed, `s` send round, `h`/`?` help popup.
 - Mark a file viewed; the mark clears if the file changes.
 - Images, PDFs, audio and video: review one as a document (file comments only); changed ones in a code review show old and new side by side.
 - Text files that are not Markdown show as code, 50 lines per block.
-- See only the commits since your last look ("Since last look" in a code review).
 - Live updates: agent replies, edits to the document, and new commits show up without reloading.
 
 ### Tern integration
@@ -78,7 +79,7 @@ Document review comes first; code review second.
 - ⇧⌘F searches the reviewed repo.
 - Open a review from the palette, a shortcut, or `tern open <repo>/.tern-review/rv_42.review` from any script.
 - Start a code review from the palette (⌘K, "Review: start code review"): it compares the focused pane's branch with the default base, asks for a base when there is none, and reuses an open review of that branch.
-- Questions go to the agent working in the repo, or to a pinned agent command set with `trv review create --agent-command ...` or `trv review pin RV --command ...`.
+- Questions go to the agent working in the repo, or to an agent command you pin with `trv review pin rv_42 --command my-agent`.
 - Annotate any Markdown file right after opening it in Tern: select text (or not) and press **⌃⌥⌘C**. The first comment creates the review; just reading writes nothing.
 - **⌥⌘R** ("Review this file") opens the inline review beside the file, creating it if needed.
 - Want every Markdown file to open in the review view? `trv config set review.open_markdown true` (off by default). Press `o` there to get Tern's editor.
@@ -99,8 +100,8 @@ Note: `git clean -fdX` and `git stash --all` remove or move the `.tern-review/` 
 
 ```sh
 trv review create --base origin/main
-# Agent inspects the diff and opens threads:
-trv thread add rv_42 --key null-check-login --sha 9c1e --file src/auth.rs \
+# Agent inspects the diff and opens threads (omit --sha for the combined branch diff, or pass --sha <commit>):
+trv thread add rv_42 --key null-check-login --file src/auth.rs \
     --side new --lines 40-44 --severity blocking --source reviewer-agent \
     --body "login() unwraps a missing user"
 # Human opens the review in Tern:

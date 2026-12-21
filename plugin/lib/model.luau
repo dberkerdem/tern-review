@@ -30,6 +30,7 @@ export type Message = {
 export type Thread = {
 	id: string,
 	author: string,
+	source: string?,
 	severity: string,
 	status: string,
 	outdated: boolean,
@@ -42,6 +43,32 @@ export type Thread = {
 }
 
 export type Filter = "all" | "agent" | "open" | "blocking"
+
+export type FileEntry = {
+	path: string,
+	old_path: string?,
+	status: string?,
+	additions: number?,
+	deletions: number?,
+	viewed: boolean,
+}
+
+export type TreeFolder = {
+	id: string,
+	name: string,
+	path: string,
+	is_dir: boolean,
+	file: FileEntry?,
+	open_threads: number,
+	unread_threads: number,
+	blocking_threads: number,
+	children: { TreeFolder },
+}
+
+export type DiffHunk = { oldStart: number, newStart: number, lines: { string } }
+export type DiffChunk =
+	{ kind: "diff", hunks: { DiffHunk } }
+	| { kind: "threads", side: string, line: number, threads: { Thread } }
 
 M.FILTERS = { "all", "agent", "open", "blocking" } :: { Filter }
 
@@ -81,6 +108,194 @@ function M.visible(t: Thread, filter: Filter): boolean
 		return t.severity == "blocking"
 	end
 	return true
+end
+
+local function tree_node(path: string, name: string, file: FileEntry?): TreeFolder
+	return {
+		id = (if file then "file:" else "dir:") .. path,
+		name = name,
+		path = path,
+		is_dir = file == nil,
+		file = file,
+		open_threads = 0,
+		unread_threads = 0,
+		blocking_threads = 0,
+		children = {},
+	}
+end
+
+local function finish_tree(nodes: { TreeFolder })
+	for _, node in nodes do
+		if node.is_dir then
+			finish_tree(node.children)
+			for _, child in node.children do
+				node.open_threads += child.open_threads
+				node.unread_threads += child.unread_threads
+				node.blocking_threads += child.blocking_threads
+			end
+			local only = node.children[1]
+			if #node.children == 1 and only.is_dir then
+				node.name ..= "/" .. only.name
+				node.id, node.path, node.children = only.id, only.path, only.children
+			end
+		end
+	end
+	table.sort(nodes, function(a, b)
+		if a.is_dir ~= b.is_dir then
+			return a.is_dir
+		end
+		return a.name < b.name
+	end)
+end
+
+function M.build_file_tree(files: { FileEntry }, threads: { Thread }, filter: Filter): { TreeFolder }
+	local roots: { TreeFolder } = {}
+	local dirs: { [string]: TreeFolder } = {}
+	local leaves: { [string]: TreeFolder } = {}
+	for _, f in files do
+		local children = roots
+		local prefix = ""
+		for name in f.path:gmatch("([^/]+)/") do
+			local path = prefix .. name
+			local dir = dirs[path]
+			if not dir then
+				local new_dir = tree_node(path, name, nil)
+				dirs[path] = new_dir
+				table.insert(children, new_dir)
+				dir = new_dir
+			end
+			prefix = path .. "/"
+			children = dir.children
+		end
+		local leaf = tree_node(f.path, f.path:sub(#prefix + 1), f)
+		table.insert(children, leaf)
+		leaves[f.path] = leaf
+		-- Comments on the old side of a rename may still use the old path.
+		if f.old_path and not leaves[f.old_path] then
+			leaves[f.old_path] = leaf
+		end
+	end
+	for _, t in threads do
+		local path = t.anchor.path
+		local leaf = if path then leaves[path] else nil
+		if leaf and M.visible(t, filter) then
+			if t.status == "open" then
+				leaf.open_threads += 1
+				if t.severity == "blocking" then
+					leaf.blocking_threads += 1
+				end
+			end
+			if t.unread > 0 then
+				leaf.unread_threads += 1
+			end
+		end
+	end
+	finish_tree(roots)
+	return roots
+end
+
+function M.file_diff_stats(diff_file: any): (number, number)
+	local additions, deletions = 0, 0
+	for _, h in diff_file.hunks do
+		for _, line in h.lines do
+			if line.kind == "add" then
+				additions += 1
+			elseif line.kind == "del" then
+				deletions += 1
+			end
+		end
+	end
+	return additions, deletions
+end
+
+-- Use the same path/side/line_end index as the unified diff.
+function M.chunk_hunks(hunks: { any }, thread_lines: { [string]: { Thread } }, path: string): { DiffChunk }
+	local chunks: { DiffChunk } = {}
+	local pending: { DiffHunk } = {}
+	local function flush()
+		if #pending > 0 then
+			table.insert(chunks, { kind = "diff", hunks = pending })
+			pending = {}
+		end
+	end
+	local old_prefix, new_prefix = path .. "\0old\0", path .. "\0new\0"
+	local has_threads = next(thread_lines) ~= nil
+	for _, h in hunks do
+		local old: number, new: number = h.old_start, h.new_start
+		local part: { string }? = nil
+		for _, line in h.lines do
+			local lines = part
+			if not lines then
+				local new_lines: { string } = {}
+				table.insert(pending, { oldStart = old, newStart = new, lines = new_lines })
+				part, lines = new_lines, new_lines
+			end
+			local add, del = line.kind == "add", line.kind == "del"
+			table.insert(lines :: { string }, (if add then "+" elseif del then "-" else " ") .. line.text)
+			local new_threads = if has_threads and not del then thread_lines[new_prefix .. tostring(new)] else nil
+			local old_threads = if has_threads and not add then thread_lines[old_prefix .. tostring(old)] else nil
+			if (new_threads and #new_threads > 0) or (old_threads and #old_threads > 0) then
+				flush()
+				part = nil
+				if new_threads and #new_threads > 0 then
+					table.insert(chunks, { kind = "threads", side = "new", line = new, threads = new_threads })
+				end
+				if old_threads and #old_threads > 0 then
+					table.insert(chunks, { kind = "threads", side = "old", line = old, threads = old_threads })
+				end
+			end
+			if not add then
+				old += 1
+			end
+			if not del then
+				new += 1
+			end
+		end
+	end
+	flush()
+	return chunks
+end
+
+function M.thread_matches_scope(t: Thread, scope: string, sha: string?): boolean
+	local a = t.anchor
+	if scope == "combined" then
+		return a.sha == nil
+	elseif scope == "commits" then
+		return if a.sha then a.sha == sha else a.kind == "file"
+	end
+	return false
+end
+
+function M.count_other_scope_threads(threads: { Thread }, scope: string, sha: string?): number
+	local count = 0
+	for _, t in threads do
+		if not M.thread_matches_scope(t, scope, sha) then
+			if (scope == "combined" and t.anchor.sha ~= nil)
+				or (scope == "commits" and t.anchor.sha == nil)
+			then
+				count += 1
+			end
+		end
+	end
+	return count
+end
+
+function M.format_anchor(a: Anchor): string
+	local first = a.line_start
+	if a.kind == "lines" and first then
+		local last = a.line_end or first
+		local label = if first == last then "line " .. first else string.format("lines %d–%d", first, last)
+		return label .. (if a.side then " (" .. a.side .. ")" else "")
+	elseif a.kind == "file" then
+		return "whole file"
+	elseif a.kind == "review" then
+		return "review"
+	elseif a.quote then
+		local preview = a.quote:gsub("%s+", " "):match("^%s*(.-)%s*$") or ""
+		local cutoff = utf8.offset(preview, 61)
+		return if cutoff and cutoff <= #preview then preview:sub(1, cutoff - 1) .. "…" else preview
+	end
+	return "selected text"
 end
 
 -- Sort key of a thread in reading order: review comments first, then by the

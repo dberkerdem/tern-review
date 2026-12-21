@@ -2,10 +2,10 @@
 ! tern open /tmp/trv-e2e/repo/.tern-review/rv_1.review && sleep 1.5
 plugins expect "Second para with"
 # Drag over "Second para" in the block (viewport CSS pixels of a 1280x800 window).
-down 654 409
-move 690 409
-move 724 409
-up 724 409
+down 657 443
+move 690 443
+move 730 443
+up 730 443
 key c
 type "Why second?"
 key Escape

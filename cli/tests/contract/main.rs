@@ -267,12 +267,15 @@ fn payloads_match_schema_and_hints_are_real() {
     check("review show", r(&["review", "show", "rv_1", "--refresh"]));
     let sha = env.git(&repo, &["rev-parse", "HEAD"]);
     check("review show", r(&["review", "show", "rv_2", "--sha", &sha[..8]]));
+    check("review show", r(&["review", "show", "rv_2", "--combined"]));
     check("review show", r(&["review", "show", "rv_99"]));
     check("review refresh", r(&["review", "refresh", "rv_1"]));
     check("review pin", r(&["review", "pin", "rv_1", "--command", "agent-x"]));
     check("thread add", r(&["thread", "add", "rv_1", "--quote", "foo", "--body", "why"]));
     check("thread add", r(&["--as", "reviewer", "thread", "add", "rv_1", "--file", "a.md", "--body", "file note"]));
     check("thread add", r(&["thread", "add", "rv_2", "--sha", &sha[..8], "--file", "src/x.rs", "--side", "new", "--lines", "1-1", "--body", "l"]));
+    check("thread add", r(&["thread", "add", "rv_2", "--file", "src/x.rs", "--side", "new", "--lines", "1-1", "--body", "combined"]));
+    check("thread add", r(&["thread", "add", "rv_2", "--file", "src/x.rs", "--side", "new", "--lines", "5-6", "--body", "bad"]));
     check("thread add", r(&["thread", "add", "rv_2", "--sha", &sha[..8], "--file", "src/x.rs", "--side", "new", "--lines", "5-6", "--body", "l"]));
     check("thread list", r(&["thread", "list", "rv_1"]));
     check("thread show", r(&["thread", "show", "rv_1", "c1"]));

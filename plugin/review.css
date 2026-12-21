@@ -1,42 +1,96 @@
-/* The selected thread card gets an outline. */
-[data-surface^="plugin.tern-review."] [data-role="trv-selected"] {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+[data-surface^="plugin.tern-review."] [data-role~="trv-card"] {
+  align-self: stretch;
 }
-/* Agent threads: a dashed edge, so color is not the only signal. */
-[data-surface^="plugin.tern-review."] [data-role="trv-agent"] {
-  border-left-style: dashed;
+
+[data-surface^="plugin.tern-review."] [data-role~="trv-agent"] {
+  border-left: 2px dashed var(--accent-tint-strong);
 }
-/* Narrow panes: the agent counter must not wrap one letter per line. */
+
+[data-surface^="plugin.tern-review."] [data-role="trv-selected"]:not(.selected) {
+  box-shadow: var(--row-focus);
+}
+
 [data-surface^="plugin.tern-review."] [data-role="trv-count"] {
   white-space: nowrap;
   flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
 }
-/* review-git diff rows. */
-[data-surface="plugin.tern-review.review-git"] [data-role~="trv-line"] {
-  white-space: pre;
-  font-family: var(--mono, monospace);
-  cursor: default;
+
+[data-surface^="plugin.tern-review."] [data-role="trv-file-head"] {
+  background: var(--bg-2);
+  border-radius: var(--r-ctl);
+  padding: 6px 10px;
+  box-shadow: inset 0 0 0 1px var(--l1);
 }
-[data-surface="plugin.tern-review.review-git"] [data-role~="trv-add"] {
-  background: color-mix(in srgb, var(--ok, #3a3) 12%, transparent);
-}
-[data-surface="plugin.tern-review.review-git"] [data-role~="trv-del"] {
-  background: color-mix(in srgb, var(--bad, #c33) 12%, transparent);
-}
-[data-surface="plugin.tern-review.review-git"] [data-role~="trv-sel"] {
-  background: var(--accent-tint-strong, rgba(80, 140, 255, 0.25));
-}
-[data-surface="plugin.tern-review.review-git"] [data-role~="trv-cursor"] {
-  box-shadow: inset 3px 0 0 var(--accent);
-}
-[data-surface="plugin.tern-review.review-git"] [data-role="trv-hunk"] {
-  font-family: var(--mono, monospace);
-  opacity: 0.8;
-}
-[data-surface="plugin.tern-review.review-git"] [data-role~="trv-line"],
+
 [data-surface="plugin.tern-review.review-git"] [data-role="trv-hunk"] {
   display: block;
   align-self: stretch;
   width: 100%;
+  background: var(--accent-tint);
+  box-shadow: inset 0 1px 0 var(--l1), inset 0 -1px 0 var(--l1);
+  color: var(--t3);
+  font-family: var(--mono);
+  padding: 2px 10px;
+}
+
+[data-surface="plugin.tern-review.review-git"] [data-role~="trv-line"] {
+  display: block;
+  align-self: stretch;
+  width: 100%;
+  white-space: pre;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  padding: 1px 10px;
+  line-height: 20px;
+}
+
+[data-surface="plugin.tern-review.review-git"] [data-role~="trv-wrap"] {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+[data-surface="plugin.tern-review.review-git"] [data-role~="trv-add"] {
+  background: var(--ok-tint);
+}
+
+[data-surface="plugin.tern-review.review-git"] [data-role~="trv-del"] {
+  background: var(--bad-tint);
+}
+
+[data-surface="plugin.tern-review.review-git"] [data-role~="trv-cursor"] {
+  background: var(--row-cur);
+  box-shadow: var(--row-focus);
+}
+
+[data-surface="plugin.tern-review.review-git"] [data-role~="trv-sel"] {
+  background: var(--accent-tint-strong);
+}
+
+[data-surface="plugin.tern-review.review-git"] [data-role="trv-range-bar"] {
+  background: var(--accent-tint);
+  border-radius: var(--r-ctl);
+  padding: 4px 10px;
+}
+
+[data-surface="plugin.tern-review.review-doc"] [data-role="trv-doc-body"] {
+  padding: 4px 2px;
+}
+
+[data-surface^="plugin.tern-review."] .sf-menu-trigger {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--ctl-r);
+  background: var(--fill-2);
+  color: var(--t1);
+  box-shadow: inset 0 0 0 1px var(--l2);
+  white-space: nowrap;
+}
+
+[data-surface^="plugin.tern-review."] .sf-menu-trigger:hover {
+  background: var(--fill-3);
 }

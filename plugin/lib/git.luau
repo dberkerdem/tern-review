@@ -1,41 +1,64 @@
 --!strict
--- The `review-git` block service: builds the model (commits, files, diff
--- rows, threads) for the `ui.luau` bundle, and handles its keys and events.
--- Diffs come from `trv review show --sha` (the plugin never runs git).
+-- The `review-git` block: combined and per-commit code review over diffs from
+-- `trv review show` (the plugin never runs git).
 
 local model = require("./model")
 local trv = require("./trv")
 local shared = require("./shared")
 local act = require("./act")
+local ui_kit = require("./ui_kit")
 
+local ui = tern.ui
 local M = {}
+
+type Scope = "combined" | "commits"
 
 type Row = {
 	key: string,
-	kind: string, -- "file" | "hunk" | "line" | "thread" | "pending" | "note"
-	path: string?,
+	kind: string, -- "file" | "hunk" | "line"
+	file_idx: number,
+	path: string,
 	text: string?,
-	lk: string?, -- line kind: context | add | del
+	ctx: string?,
+	lk: string?, -- "context" | "add" | "del"
 	old: number?,
 	new: number?,
-	thread: string?,
 }
 
-type Compose = { kind: string, thread: string?, message: string?, path: string?, side: string?, from: number?, to: number?, text: string }
+type Compose = {
+	kind: string, -- "new" | "reply" | "edit"
+	thread: string?,
+	message: string?,
+	path: string?,
+	side: string?,
+	from: number?,
+	to: number?,
+	text: string,
+	severity: string?,
+}
 
 export type State = {
 	cx: BlockCx,
 	pointer: string,
 	rv: string?,
 	data: any?,
-	commit: number, -- index into data.commits
-	diff: { any }?, -- FileDiff list of the shown commit
+	scope: Scope,
+	sidebar: boolean,
+	split_sizes: { number },
+	split_mode: boolean,
+	wrap: boolean,
+	fold_viewed: boolean,
+	since: boolean,
+	commit: number,
+	diff: { any }?,
 	diff_sha: string?,
 	rows: { Row },
-	cursor: number, -- index into rows (line rows only)
-	anchor: number?, -- selection anchor (line row index)
+	cursor: number,
+	anchor: number?,
 	sel: string?,
 	open: { [string]: boolean },
+	open_dirs: { [string]: boolean },
+	file_folded: { [string]: boolean },
 	all_collapsed: boolean,
 	filter: model.Filter,
 	help: boolean,
@@ -48,8 +71,7 @@ export type State = {
 	first: boolean,
 	waiting_agent: boolean,
 	scroll: string?,
-	split: boolean, -- side-by-side view
-	since: boolean, -- only commits after the last look
+	pending_goto: string?,
 }
 
 local function threads(s: State): { model.Thread }
@@ -70,6 +92,17 @@ local function cur_sha(s: State): string?
 	return c and c.sha
 end
 
+local function active_files(s: State): { model.FileEntry }
+	if not s.data then
+		return {}
+	end
+	if s.scope == "combined" then
+		return s.data.combined_files or {}
+	end
+	local c = s.data.commits[s.commit]
+	return if c and c.files then c.files else {}
+end
+
 local function read_only(s: State): boolean
 	return s.data ~= nil and s.data.review.state ~= "active"
 end
@@ -77,8 +110,11 @@ end
 local function positions(s: State): { [string]: number }
 	local p: { [string]: number } = {}
 	if s.data then
-		for ci, c in s.data.commits do
-			for fi, f in c.files do
+		for fi, f in (s.data.combined_files or {}) :: { any } do
+			p[f.path] = fi
+		end
+		for ci, c in (s.data.commits or {}) :: { any } do
+			for fi, f in (c.files or {}) :: { any } do
 				p[c.sha .. "\0" .. f.path] = ci * 10000 + fi
 			end
 		end
@@ -98,76 +134,77 @@ local function collapsed(s: State, t: model.Thread): boolean
 	return s.all_collapsed or t.status == "resolved"
 end
 
+local function scope_matches(s: State, t: model.Thread): boolean
+	if t.anchor.kind == "review" then
+		return true
+	end
+	return model.thread_matches_scope(t, s.scope, if s.scope == "commits" then cur_sha(s) else nil)
+end
+
+local function viewed_map(s: State): { [string]: boolean }
+	local out: { [string]: boolean } = {}
+	for _, f in active_files(s) do
+		out[f.path] = f.viewed == true
+	end
+	return out
+end
+
+local function is_file_folded(s: State, path: string, file_viewed: boolean): boolean
+	local override = s.file_folded[path]
+	if override ~= nil then
+		return override
+	end
+	if not (s.fold_viewed and file_viewed) then
+		return false
+	end
+	if s.compose and s.compose.path == path then
+		return false
+	end
+	local sel_t = find(s, s.sel)
+	if sel_t and sel_t.anchor.path == path then
+		return false
+	end
+	return true
+end
+
+local function ensure_open_dirs(s: State, nodes: { model.TreeFolder })
+	for _, n in nodes do
+		if n.is_dir then
+			if s.open_dirs[n.path] == nil then
+				s.open_dirs[n.path] = true
+			end
+			ensure_open_dirs(s, n.children)
+		end
+	end
+end
+
 -- ---------- rows ----------
 
 local function build_rows(s: State)
 	local rows: { Row } = {}
-	local sha = cur_sha(s)
-	local by_line: { [string]: { model.Thread } } = {}
-	local by_file: { [string]: { model.Thread } } = {}
-	for _, t in ordered(s) do
-		local a = t.anchor
-		local kind: string = a.kind
-		local here = a.sha == sha or (a.sha == nil and kind == "file")
-		if here and a.path and model.visible(t, s.filter) then
-			if kind == "lines" then
-				local k = a.path .. "\0" .. tostring(a.side) .. "\0" .. tostring(a.line_end)
-				by_line[k] = by_line[k] or {}
-				table.insert(by_line[k], t)
-			else
-				by_file[a.path] = by_file[a.path] or {}
-				table.insert(by_file[a.path], t)
-			end
-		end
-	end
-	local c = s.compose
 	for fi, f in (s.diff or {}) :: { any } do
-		table.insert(rows, { key = "f" .. fi, kind = "file", path = f.path, text = f.status })
-		for _, t in (by_file[f.path] or {}) :: { model.Thread } do
-			table.insert(rows, { key = "t-" .. t.id, kind = "thread", thread = t.id, path = f.path })
-		end
-		if c and c.kind == "new" and c.path == f.path and c.from == nil then
-			table.insert(rows, { key = "pending", kind = "pending", path = f.path })
-		end
-		for hi, h in f.hunks do
-			table.insert(rows, { key = string.format("f%dh%d", fi, hi), kind = "hunk", path = f.path, text = h.header })
-			for li, l in h.lines do
+		table.insert(rows, { key = "f" .. tostring(fi), kind = "file", file_idx = fi, path = f.path, text = f.status })
+		for hi, h in (f.hunks or {}) :: { any } do
+			table.insert(rows, {
+				key = string.format("f%dh%d", fi, hi),
+				kind = "hunk",
+				file_idx = fi,
+				path = f.path,
+				text = string.format("@@ -%d,%d +%d,%d @@", h.old_start, h.old_lines, h.new_start, h.new_lines),
+				ctx = if h.header and h.header ~= "" then h.header else nil,
+			})
+			for li, l in (h.lines or {}) :: { any } do
 				table.insert(rows, {
 					key = string.format("f%dh%dl%d", fi, hi, li),
 					kind = "line",
+					file_idx = fi,
 					path = f.path,
 					lk = l.kind,
 					old = if l.old ~= tern.json.null then l.old else nil,
 					new = if l.new ~= tern.json.null then l.new else nil,
 					text = l.text,
 				})
-				local function attach(side: string, n: number?)
-					if n then
-						for _, t in (by_line[f.path .. "\0" .. side .. "\0" .. tostring(n)] or {}) :: { model.Thread } do
-							table.insert(rows, { key = "t-" .. t.id, kind = "thread", thread = t.id, path = f.path })
-						end
-						if c and c.kind == "new" and c.path == f.path and c.side == side and c.to == n then
-							table.insert(rows, { key = "pending", kind = "pending", path = f.path })
-						end
-					end
-				end
-				attach("new", if l.new ~= tern.json.null then l.new else nil)
-				if l.kind == "del" then
-					attach("old", l.old)
-				end
 			end
-		end
-	end
-	-- Threads on this commit whose file or line is gone from the diff.
-	local shown: { [string]: boolean } = {}
-	for _, r in rows do
-		if r.thread then
-			shown[r.thread] = true
-		end
-	end
-	for _, t in ordered(s) do
-		if t.anchor.sha == sha and not shown[t.id] and model.visible(t, s.filter) then
-			table.insert(rows, { key = "t-" .. t.id, kind = "thread", thread = t.id, path = t.anchor.path })
 		end
 	end
 	s.rows = rows
@@ -175,11 +212,38 @@ local function build_rows(s: State)
 		s.cursor = 0
 	end
 	if s.cursor == 0 then
+		local vmap = viewed_map(s)
 		for i, r in rows do
-			if r.kind == "line" then
+			if r.kind == "line" and not is_file_folded(s, r.path, vmap[r.path] == true) then
 				s.cursor = i
 				break
 			end
+		end
+		if s.cursor == 0 then
+			for i, r in rows do
+				if r.kind == "line" then
+					s.cursor = i
+					break
+				end
+			end
+		end
+	end
+end
+
+local function jump_to_file(s: State, path: string)
+	s.file_folded[path] = false
+	s.anchor = nil
+	for i, r in s.rows do
+		if r.path == path and r.kind == "line" then
+			s.cursor = i
+			s.scroll = r.key
+			return
+		end
+	end
+	for _, r in s.rows do
+		if r.path == path and r.kind == "file" then
+			s.scroll = r.key
+			return
 		end
 	end
 end
@@ -196,13 +260,16 @@ load = function(s: State)
 	s.loading = true
 	local target = s.rv or s.pointer
 	local args = { "review", "show", target }
+	if s.scope == "combined" then
+		table.insert(args, "--combined")
+	end
 	if s.first then
 		table.insert(args, "--refresh")
 	end
 	if s.since then
 		table.insert(args, "--since-last-look")
 	end
-	local want = cur_sha(s)
+	local want = if s.scope == "commits" then cur_sha(s) else nil
 	if want then
 		table.insert(args, "--sha")
 		table.insert(args, want)
@@ -217,11 +284,9 @@ load = function(s: State)
 				s.gone = true
 				shared.unwatch(s.cx.pane)
 			elseif err.kind == "not_found" then
-				-- The shown commit left the review (rebase): show the first one.
 				s.diff_sha = nil
 				s.commit = 1
 				s.data = nil
-				s.loading = false
 				load(s)
 				return
 			else
@@ -235,23 +300,37 @@ load = function(s: State)
 		s.data = out
 		s.rv = out.review.id
 		shared.watch(s.cx.pane, out.review.id, out.cursor)
-		if s.commit < 1 or s.commit > #out.commits then
+		if #out.commits == 0 then
+			s.commit = 1
+		elseif s.commit < 1 or s.commit > #out.commits then
 			s.commit = math.max(1, #out.commits)
 		end
-		local c = out.commits[s.commit]
-		if c and c.diff then
-			s.diff = c.diff
-			s.diff_sha = c.sha
-		elseif c and s.diff_sha ~= c.sha then
-			-- First load: fetch the diff of the chosen commit.
-			s.diff = nil
-			s.again = true
+		if s.scope == "combined" then
+			s.diff = out.combined_diff or {}
+			s.diff_sha = nil
+		else
+			local c = out.commits[s.commit]
+			if c and c.diff then
+				s.diff = c.diff
+				s.diff_sha = c.sha
+			elseif c and s.diff_sha ~= c.sha then
+				s.diff = nil
+				s.again = true
+			else
+				s.diff = {}
+				s.diff_sha = nil
+			end
 		end
 		if s.waiting_agent and out.review.counts.waiting == 0 then
 			s.waiting_agent = false
 			s.cx:status("done", { msg = "agent answered " .. out.review.id })
 		end
 		build_rows(s)
+		if s.pending_goto then
+			local target_path = s.pending_goto :: string
+			s.pending_goto = nil
+			jump_to_file(s, target_path)
+		end
 		s.cx:render()
 		if s.again then
 			s.again = false
@@ -260,19 +339,28 @@ load = function(s: State)
 	end)
 end
 
+local function set_scope(s: State, scope: Scope, commit_idx: number?)
+	local target_commit = commit_idx or s.commit
+	if s.scope == scope and (scope == "combined" or target_commit == s.commit) then
+		return
+	end
+	s.scope = scope
+	if commit_idx then
+		s.commit = commit_idx
+	end
+	s.diff = nil
+	s.diff_sha = nil
+	s.cursor = 0
+	s.anchor = nil
+	s.rows = {}
+	load(s)
+end
+
 local function show_commit(s: State, i: number)
 	if not s.data or i < 1 or i > #s.data.commits then
 		return
 	end
-	if i ~= s.commit then
-		s.commit = i
-		s.diff = nil
-		s.diff_sha = nil
-		s.cursor = 0
-		s.anchor = nil
-		s.rows = {}
-		load(s)
-	end
+	set_scope(s, "commits", i)
 end
 
 -- ---------- actions ----------
@@ -292,11 +380,21 @@ local function select(s: State, id: string?)
 	if t and t.unread > 0 and s.rv and not read_only(s) then
 		trv.run({ "thread", "seen", s.rv, t.id }, nil, function() end)
 	end
-	if t and t.anchor.sha and t.anchor.sha ~= cur_sha(s) and s.data then
-		for i, c in s.data.commits do
-			if c.sha == t.anchor.sha then
-				show_commit(s, i)
+	if t then
+		if t.anchor.path then
+			s.file_folded[t.anchor.path] = false
+		end
+		if t.anchor.sha and s.data then
+			if s.scope ~= "commits" or t.anchor.sha ~= cur_sha(s) then
+				for i, c in s.data.commits do
+					if c.sha == t.anchor.sha then
+						set_scope(s, "commits", i)
+						break
+					end
+				end
 			end
+		elseif t.anchor.kind == "lines" and t.anchor.sha == nil and s.scope ~= "combined" then
+			set_scope(s, "combined")
 		end
 	end
 	if id then
@@ -304,7 +402,6 @@ local function select(s: State, id: string?)
 	end
 end
 
--- Lines covered by the cursor or the selection: side, first and last number.
 local function selected_lines(s: State): (string?, string?, number?, number?)
 	local a = s.anchor or s.cursor
 	local lo, hi = math.min(a, s.cursor), math.max(a, s.cursor)
@@ -353,10 +450,12 @@ local function save_compose(s: State)
 		if c.path then
 			table.insert(args, "--file")
 			table.insert(args, c.path)
-			local sha = cur_sha(s)
-			if sha then
-				table.insert(args, "--sha")
-				table.insert(args, sha)
+			if s.scope == "commits" then
+				local sha = cur_sha(s)
+				if sha then
+					table.insert(args, "--sha")
+					table.insert(args, sha)
+				end
 			end
 		end
 		if c.from and c.to and c.side then
@@ -364,6 +463,10 @@ local function save_compose(s: State)
 			table.insert(args, c.side)
 			table.insert(args, "--lines")
 			table.insert(args, tostring(c.from) .. "-" .. tostring(c.to))
+		end
+		if c.severity then
+			table.insert(args, "--severity")
+			table.insert(args, c.severity)
 		end
 		table.insert(args, "--body-file")
 		table.insert(args, "-")
@@ -385,8 +488,13 @@ local function start_reply(s: State)
 		return
 	end
 	local last = t.messages[#t.messages]
-	s.compose = if last and last.draft then { kind = "edit", thread = t.id, message = last.id, text = last.body } else { kind = "reply", thread = t.id, text = "" }
+	s.compose = if last and last.draft
+		then { kind = "edit", thread = t.id, message = last.id, path = t.anchor.path, text = last.body }
+		else { kind = "reply", thread = t.id, path = t.anchor.path, text = "" }
 	s.open[t.id] = true
+	if t.anchor.path then
+		s.file_folded[t.anchor.path] = false
+	end
 end
 
 local function ask(s: State, thread: string?)
@@ -427,10 +535,11 @@ local function ask(s: State, thread: string?)
 end
 
 local function move_cursor(s: State, dir: number, extend: boolean)
+	local vmap = viewed_map(s)
 	local i = s.cursor
 	repeat
 		i += dir
-	until i < 1 or i > #s.rows or s.rows[i].kind == "line"
+	until i < 1 or i > #s.rows or (s.rows[i].kind == "line" and not is_file_folded(s, s.rows[i].path, vmap[s.rows[i].path] == true))
 	if i >= 1 and i <= #s.rows then
 		if extend then
 			s.anchor = s.anchor or s.cursor
@@ -443,31 +552,23 @@ local function move_cursor(s: State, dir: number, extend: boolean)
 end
 
 local function step_file(s: State, dir: number)
-	local path = s.rows[s.cursor] and s.rows[s.cursor].path
-	local i = s.cursor
-	while true do
-		i += dir
-		local r = s.rows[i]
-		if not r then
-			return
-		end
-		if r.kind == "line" and r.path ~= path then
-			if dir < 0 then
-				-- Go to the first line of that file.
-				local p = r.path
-				while s.rows[i - 1] and s.rows[i - 1].path == p do
-					i -= 1
-				end
-				while s.rows[i] and s.rows[i].kind ~= "line" do
-					i += 1
-				end
-			end
-			s.cursor = i
-			s.anchor = nil
-			s.scroll = s.rows[i].key
-			return
+	local diff: { any } = s.diff or {}
+	if #diff == 0 then
+		return
+	end
+	local cur_path = s.rows[s.cursor] and s.rows[s.cursor].path
+	local cur_idx = 0
+	for i, f in diff do
+		if f.path == cur_path then
+			cur_idx = i
+			break
 		end
 	end
+	local next_idx = if cur_idx == 0 then (if dir > 0 then 1 else #diff) else cur_idx + dir
+	if next_idx < 1 or next_idx > #diff then
+		return
+	end
+	jump_to_file(s, diff[next_idx].path)
 end
 
 local function step_thread(s: State, dir: number)
@@ -480,47 +581,43 @@ local function step_thread(s: State, dir: number)
 	end
 end
 
-local function viewed(s: State, all: boolean)
-	local sha = cur_sha(s)
-	if not s.rv or not sha or read_only(s) then
+local function viewed(s: State, all: boolean, target_path: string?)
+	if not s.rv or read_only(s) then
+		return
+	end
+	local sha = if s.scope == "commits" then cur_sha(s) else nil
+	if s.scope == "commits" and not sha then
 		return
 	end
 	if all then
-		write(s, { "viewed", "set", s.rv :: string, "--all", "--sha", sha })
-		return
-	end
-	local r = s.rows[s.cursor]
-	if not r or not r.path then
-		return
-	end
-	local on = false
-	for _, f in s.data.commits[s.commit].files do
-		if f.path == r.path then
-			on = f.viewed
+		local args = { "viewed", "set", s.rv :: string, "--all" }
+		if sha then
+			table.insert(args, "--sha")
+			table.insert(args, sha)
 		end
+		s.file_folded = {}
+		write(s, args)
+		return
 	end
-	write(s, { "viewed", if on then "unset" else "set", s.rv :: string, "--file", r.path :: string, "--sha", sha })
+	local path = target_path or (s.rows[s.cursor] and s.rows[s.cursor].path)
+	if not path then
+		return
+	end
+	local on = viewed_map(s)[path] == true
+	local args = { "viewed", if on then "unset" else "set", s.rv :: string, "--file", path }
+	if sha then
+		table.insert(args, "--sha")
+		table.insert(args, sha)
+	end
+	s.file_folded[path] = nil
+	write(s, args)
 end
 
 local function verb(s: State, name: string, id: string?)
 	local t = find(s, id or s.sel)
 	if name == "select" then
 		select(s, id)
-	elseif name == "line" and id then
-		local i = tonumber(id)
-		if i and s.rows[i] and s.rows[i].kind == "line" then
-			s.anchor = nil
-			s.cursor = i
-		end
-	elseif name == "extend" and id then
-		local i = tonumber(id)
-		if i and s.rows[i] and s.rows[i].kind == "line" then
-			s.anchor = s.anchor or s.cursor
-			s.cursor = i
-		end
-	elseif name == "commit" and id then
-		show_commit(s, tonumber(id) or s.commit)
-	elseif name == "reply" then
+	elseif name == "reply" or name == "edit" then
 		select(s, id)
 		start_reply(s)
 	elseif name == "resolve" and t and s.rv then
@@ -541,7 +638,7 @@ local function verb(s: State, name: string, id: string?)
 	elseif name == "copy" and t and s.rv then
 		s.cx:copy(s.rv .. "#" .. t.id)
 		s.cx:toast("success", "Copied " .. s.rv .. "#" .. t.id)
-	elseif name == "toggle" and t then
+	elseif (name == "toggle" or name == "collapse") and t then
 		s.open[t.id] = collapsed(s, t)
 	elseif name == "open" and s.data then
 		local r = s.rows[s.cursor]
@@ -554,7 +651,6 @@ local function verb(s: State, name: string, id: string?)
 		ask(s, nil)
 	elseif name == "filter" then
 		s.filter = model.next_filter(s.filter)
-		build_rows(s)
 	elseif name == "help" then
 		s.help = not s.help
 	elseif name == "agent_next" then
@@ -569,6 +665,10 @@ local apply_selection: (s: State, ranges: { any }?) -> ()
 -- ---------- keys ----------
 
 local function key(s: State, k: Key, cx: BlockCx): boolean?
+	if s.compose and s.compose.kind == "new" and (k.name == "tab" or ((k.ctrl or k.alt) and k.name == "t")) then
+		s.compose.severity = model.next_severity(s.compose.severity or "question")
+		return true
+	end
 	if k.ctrl or k.meta then
 		return false
 	end
@@ -586,7 +686,6 @@ local function key(s: State, k: Key, cx: BlockCx): boolean?
 		elseif r == "cancel" then
 			s.compose = nil
 		end
-		build_rows(s)
 		return r ~= nil
 	end
 	if s.help then
@@ -615,12 +714,23 @@ local function key(s: State, k: Key, cx: BlockCx): boolean?
 	elseif ch == "K" then
 		step_file(s, -1)
 	elseif ch == "]" then
-		show_commit(s, s.commit + 1)
+		if s.scope == "combined" then
+			if s.data and #s.data.commits > 0 then
+				set_scope(s, "commits", 1)
+			end
+		else
+			show_commit(s, s.commit + 1)
+		end
 	elseif ch == "[" then
-		show_commit(s, s.commit - 1)
+		if s.scope == "combined" then
+			if s.data and #s.data.commits > 0 then
+				set_scope(s, "commits", #s.data.commits)
+			end
+		else
+			show_commit(s, s.commit - 1)
+		end
 	elseif ch == "x" then
 		verb(s, "toggle")
-		build_rows(s)
 	elseif ch == "X" then
 		s.all_collapsed = not s.all_collapsed
 		s.open = {}
@@ -640,15 +750,14 @@ local function key(s: State, k: Key, cx: BlockCx): boolean?
 		if s.anchor then
 			apply_selection(s, nil)
 		else
-			-- A mouse selection in the diff wins over the cursor line.
 			local token = shared.mint_selection(cx.pane)
 			cx:open("tern-review://selection?token=" .. token .. "&pane=" .. tostring(cx.pane))
 		end
 	elseif ch == "C" then
 		local r = s.rows[s.cursor]
 		if r and r.path then
-			s.compose = { kind = "new", path = r.path, text = "" }
-			build_rows(s)
+			s.file_folded[r.path] = false
+			s.compose = { kind = "new", path = r.path, text = "", severity = "question" }
 		end
 	elseif k.name == "enter" then
 		start_reply(s)
@@ -676,352 +785,749 @@ end
 
 -- ---------- view ----------
 
-local ui = tern.ui
-
-local function button(label: string, action: string, tone: string?): Node
-	return ui.button(label, { size = "sm", variant = "quiet", tone = tone, actions = { click = action } })
-end
-
-local function keyed(n: Node, key: string, extra: { [string]: any }?): Node
-	local p: { [string]: any } = n.p or {}
-	p.key = key
-	for k, v in (extra or {}) :: { [string]: any } do
-		p[k] = v
-	end
-	n.p = p
-	return n
-end
-
-local function field(s: State): Node
-	return ui.node("editor", {
-		key = "field",
-		text = (s.compose :: Compose).text,
-		placeholder = "Enter saves a draft, ⇧Enter adds a line, Esc leaves",
-	})
-end
-
-local function thread_card(s: State, t: model.Thread, colors: { [string]: string }): Node
-	local tone = model.tone(t, colors)
-	local head = { ui.span(t.id, "strong"), ui.span(" · " .. t.severity, tone), ui.span(" · " .. (if t.author == "agent" then "agent" else "you")), ui.span(" · " .. t.status, "muted") }
-	if t.anchor.kind == "lines" then
-		table.insert(head, ui.span(string.format(" · %s %d-%d", tostring(t.anchor.side), t.anchor.line_start or 0, t.anchor.line_end or 0), "muted"))
-	end
-	if t.outdated then
-		table.insert(head, ui.span(" · outdated", "warning"))
-	end
-	if t.waiting then
-		table.insert(head, ui.span(" · waiting for agent", "muted"))
-	end
-	if t.unread > 0 then
-		table.insert(head, ui.span(" · " .. tostring(t.unread) .. " new", "accent"))
-	end
-	local kids: { Node } = {}
-	if collapsed(s, t) then
-		kids = { ui.text({ ui.span(model.summary(t), "muted") }) }
-	else
-		if t.outdated and t.anchor.quote then
-			table.insert(kids, ui.text({ ui.span("no longer in the diff: ", "muted") }))
-			table.insert(kids, ui.code(t.anchor.quote :: string))
-		end
-		for i, m in t.messages do
-			local who = if m.author == "agent" then (if m.outcome then "agent (" .. m.outcome .. ")" else "agent") else (if m.draft then "you (draft)" else "you")
-			table.insert(kids, keyed(ui.col({ ui.text({ ui.span(who, "strong") }), ui.md(m.body, { run = false }) }), "m" .. tostring(i), { gap = "xs" }))
-		end
-		if t.suggestion then
-			table.insert(kids, ui.text({ ui.span(if t.applied_at then "suggested change (applied)" else "suggested change", "muted") }))
-			table.insert(kids, ui.code(t.suggestion :: string))
-		end
-		if s.compose and s.compose.thread == t.id then
-			table.insert(kids, field(s))
-		end
-		if not read_only(s) then
-			local b = { button("Reply", "reply=" .. t.id) }
-			if t.status == "open" then
-				table.insert(b, button("Resolve", "resolve=" .. t.id))
-			elseif t.status == "resolved" then
-				table.insert(b, button("Reopen", "reopen=" .. t.id))
-			end
-			table.insert(b, button("Severity", "severity=" .. t.id))
-			local last = t.messages[#t.messages]
-			if last and last.draft then
-				table.insert(b, button("Delete draft", "delete=" .. t.id, "error"))
-			end
-			if t.suggestion and not t.applied_at then
-				table.insert(b, button("Apply", "apply=" .. t.id, "accent"))
-			end
-			table.insert(b, button("Ask agent", "ask=" .. t.id))
-			table.insert(b, button("Copy ref", "copy=" .. t.id))
-			table.insert(kids, ui.row(b))
-		end
-	end
-	local n = ui.card(head, kids, { key = "t-" .. t.id, tone = tone, actions = { click = "select=" .. t.id } })
-	local p: { [string]: any } = n.p or {}
-	p.role = if s.sel == t.id then "trv-selected" else (if t.author == "agent" then "trv-agent" else "trv-card")
-	n.p = p
-	return n
-end
-
 local function num(n: number?): string
 	return if n then string.format("%5d", n) else "     "
+end
+
+local function status_badge(status: string?): Node
+	if status == "added" then
+		return ui.badge("A", "success")
+	elseif status == "deleted" then
+		return ui.badge("D", "error")
+	elseif status == "renamed" then
+		return ui.badge("R", "info")
+	end
+	return ui.badge("M", "warning")
 end
 
 local function line_node(s: State, r: Row, i: number, lo: number, hi: number): Node
 	local sign = if r.lk == "add" then "+" elseif r.lk == "del" then "-" else " "
 	local token = if r.lk == "add" then "ins" elseif r.lk == "del" then "error" else nil
-	local role = "trv-line trv-" .. (r.lk or "context")
+	local role = "trv-line"
+	if r.lk == "add" then
+		role ..= " trv-add"
+	elseif r.lk == "del" then
+		role ..= " trv-del"
+	end
+	if s.wrap then
+		role ..= " trv-wrap"
+	end
 	if i == s.cursor then
 		role ..= " trv-cursor"
 	end
 	if s.anchor and i >= lo and i <= hi then
 		role ..= " trv-sel"
 	end
-	local spans = { ui.span(num(r.old) .. " " .. num(r.new) .. " " .. sign .. " ", "muted num") }
+	local spans = { ui.span(num(r.old) .. " " .. num(r.new) .. " " .. sign .. " ", "muted mono") }
 	table.insert(spans, if token then ui.span(r.text or "", token) else ui.span(r.text or ""))
-	return keyed(ui.text(spans), r.key, { role = role, actions = { click = "line=" .. r.key } })
+	return ui_kit.keyed(ui.text(spans), r.key, { role = role, actions = { click = "line=" .. tostring(i) } })
 end
 
-local function header(s: State): Node
-	local r = s.data.review
-	local c = r.counts
-	local idx, total = model.position(ordered(s), s.sel, function(t)
-		return t.author == "agent" and model.visible(t, s.filter)
-	end)
-	local line1 = { ui.span(r.id, "strong"), ui.span(" · " .. tostring(r.title or "")), ui.span(string.format(" · %s..%s", tostring(r.base), tostring(r.head)), "muted") }
-	if r.state ~= "active" then
-		table.insert(line1, ui.span(" · " .. r.state .. " (read-only)", "warning"))
-	end
-	local kids = {
-		ui.text(line1),
-		ui.text({
-			ui.span(string.format("open %d · blocking %d · waiting %d · new %d · drafts %d · viewed %d/%d · filter: %s", c.open, c.blocking, c.waiting, c.unread, c.drafts, c.files_viewed, c.files_total, model.FILTER_LABELS[s.filter]), "muted"),
-		}),
-		ui.row({
-			button("↓ agent", "agent_next"),
-			button("↑ agent", "agent_prev"),
-			keyed(ui.text({ ui.span(string.format("agent %d/%d", idx, total), "muted num") }), "agent-count", { role = "trv-count" }),
-			button("Send round", "send", "accent"),
-			button(if s.split then "Unified" else "Side by side", "split"),
-			button(if s.since then "All commits" else "Since last look", "since"),
-			button("Help", "help"),
-		}),
-	}
-	if s.ask then
-		local a = s.ask :: { status: string, msg: string? }
-		table.insert(kids, ui.text({ ui.span(a.msg or a.status, if a.status == "failed" then "error" else "muted") }))
-	end
-	if s.err then
-		table.insert(kids, ui.text({ ui.span(s.err :: string, "error") }))
-	end
-	local commits = {}
-	local seen_i = 0
-	for i, cm in s.data.commits do
-		if cm.sha == s.data.last_look then
-			seen_i = i
-		end
-	end
-	for i, cm in s.data.commits do
-		local v = 0
-		for _, f in cm.files do
-			if f.viewed then
-				v += 1
-			end
-		end
-		local cur = i == s.commit
-		table.insert(commits, keyed(ui.text({
-			ui.span(if cur then "▸ " else "  "),
-			ui.span(string.sub(cm.sha, 1, 8), "muted num"),
-			ui.span(" " .. cm.subject, if cur then "strong" else nil),
-			ui.span(string.format("  %d/%d viewed", v, #cm.files), "muted"),
-			ui.span(if s.data.last_look and i > seen_i then "  new" else "", "accent"),
-		}), "c" .. tostring(i), { actions = { click = "commit=" .. tostring(i) } }))
-	end
-	table.insert(kids, keyed(ui.col(commits), "commits", { gap = "none" }))
-	return keyed(ui.col(kids), "head")
-end
-
-local function help_layer(): Node
-	local sections = {}
-	for _, g in model.help_rows("git") do
-		local rows = {}
-		for _, r in g.rows do
-			table.insert(rows, { { r.keys }, { r.doc } })
-		end
-		table.insert(sections, ui.section(g.group, { ui.kv(rows) }))
-	end
-	table.insert(sections, ui.text({ ui.span("Tern shortcuts (⌘P, ⌘F, ⇧⌘F, ⇧⌘⏎) still work. Esc or h closes.", "muted") }))
-	return ui.col({ ui.card("Review keys", sections, { key = "help", tone = "accent" }) })
-end
-
--- Hunks of one file for the `diff` node (side-by-side view).
-local function split_node(f: any): Node
-	local hunks = {}
-	for _, h in f.hunks do
-		local lines = {}
-		for _, l in h.lines do
-			table.insert(lines, (if l.kind == "add" then "+" elseif l.kind == "del" then "-" else " ") .. l.text)
-		end
-		table.insert(hunks, { oldStart = h.old_start, newStart = h.new_start, lines = lines })
-	end
-	return ui.node("diff", { key = "split", hunks = hunks, path = f.path, mode = "split" })
-end
-
--- A changed image (or PDF, audio, video): old and new side by side, read from git.
-local function media_pair(s: State, f: any, sha: string, key: string): Node
+local function media_pair(s: State, f: any, key: string): Node?
 	local root = s.data.review.root
+	local old_rev: string?
+	local new_rev: string?
+	if s.scope == "commits" and s.diff_sha then
+		old_rev = (s.diff_sha :: string) .. "^"
+		new_rev = s.diff_sha
+	else
+		old_rev = s.data.review.base
+		new_rev = s.data.review.head
+	end
 	local kids: { Node } = {}
-	if f.status ~= "added" then
-		table.insert(kids, ui.node("media", { key = "old", path = root .. "/" .. (f.old_path or f.path), rev = sha .. "^", link = key }))
+	if f.status ~= "added" and old_rev then
+		table.insert(kids, ui.node("media", { key = "old", path = root .. "/" .. (f.old_path or f.path), rev = old_rev, link = key }))
 	end
-	if f.status ~= "deleted" then
-		table.insert(kids, ui.node("media", { key = "new", path = root .. "/" .. f.path, rev = sha, link = key }))
+	if f.status ~= "deleted" and new_rev then
+		table.insert(kids, ui.node("media", { key = "new", path = root .. "/" .. f.path, rev = new_rev, link = key }))
 	end
-	return keyed(ui.row(kids), key)
+	if #kids == 0 then
+		return nil
+	end
+	return ui_kit.keyed(ui.row(kids), key)
 end
 
-local function view(s: State, _cx: BlockCx): any
+local function view_counts(s: State, files: { model.FileEntry }): { open: number, blocking: number, waiting: number, drafts: number, files_viewed: number, files_total: number }
+	local c = s.data.review.counts
+	local fv = 0
+	for _, f in files do
+		if f.viewed then
+			fv += 1
+		end
+	end
+	return {
+		open = c.open,
+		blocking = c.blocking,
+		waiting = c.waiting,
+		drafts = c.drafts,
+		files_viewed = fv,
+		files_total = #files,
+	}
+end
+
+local function build_view(s: State): (any, string?, string?)
 	if s.gone then
-		return { main = ui.col({ ui.card("Review not found", { ui.text("This review was removed. Press any key to close.") }, { tone = "warning" }) }) }
+		return {
+			main = ui.col({ ui.card("Review not found", { ui.text("This review was removed. Press any key to close.") }, { tone = "warning" }) }),
+		}, nil, nil
 	end
 	if not s.data then
-		return { main = ui.col({ if s.err then ui.text({ ui.span(s.err :: string, "error") }) else ui.progress(nil, "Loading review") }) }
+		return {
+			main = ui.col({ if s.err then ui.text({ ui.span(s.err :: string, "error") }) else ui.progress(nil, "Loading review") }),
+		}, nil, nil
 	end
+
+	local review = s.data.review
+	local commits: { any } = s.data.commits or {}
+	local files = active_files(s)
+	local counts = view_counts(s, files)
+	local ro = read_only(s)
 	local colors = act.colors()
-	local main: { Node } = { header(s) }
-	if #s.data.commits == 0 then
-		table.insert(main, ui.text({ ui.span("No commits between base and head.", "muted") }))
+	local all_ordered = ordered(s)
+
+	local reveal_id: string? = nil
+	local focus_id: string? = nil
+	local function track_reveal(key_name: string, full_id: string)
+		if s.scroll == key_name then
+			reveal_id = full_id
+		end
+	end
+
+	local file_by_path: { [string]: model.FileEntry } = {}
+	local total_add, total_del = 0, 0
+	for _, f in files do
+		file_by_path[f.path] = f
+		if f.additions then
+			total_add += f.additions
+		end
+		if f.deletions then
+			total_del += f.deletions
+		end
+	end
+	if total_add == 0 and total_del == 0 and s.diff then
+		for _, df in s.diff :: { any } do
+			local a, d = model.file_diff_stats(df)
+			total_add += a
+			total_del += d
+		end
+	end
+
+	local scope_threads: { model.Thread } = {}
+	local filter_counts = { all = 0, open = 0, agent = 0, blocking = 0 }
+	local by_review: { model.Thread } = {}
+	local by_file: { [string]: { model.Thread } } = {}
+	local by_line: { [string]: { model.Thread } } = {}
+	local file_thread_counts: { [string]: number } = {}
+	local commit_thread_counts: { [string]: number } = {}
+
+	for _, t in all_ordered do
+		if t.anchor.sha then
+			commit_thread_counts[t.anchor.sha] = (commit_thread_counts[t.anchor.sha] or 0) + 1
+		end
+		if scope_matches(s, t) then
+			table.insert(scope_threads, t)
+			filter_counts.all += 1
+			if t.status ~= "resolved" then
+				filter_counts.open += 1
+			end
+			if t.author == "agent" then
+				filter_counts.agent += 1
+			end
+			if t.severity == "blocking" then
+				filter_counts.blocking += 1
+			end
+			if model.visible(t, s.filter) then
+				local a = t.anchor
+				if a.kind == "review" then
+					table.insert(by_review, t)
+				elseif a.path then
+					file_thread_counts[a.path] = (file_thread_counts[a.path] or 0) + 1
+					if a.kind == "lines" then
+						local k = a.path .. "\0" .. tostring(a.side) .. "\0" .. tostring(a.line_end)
+						by_line[k] = by_line[k] or {}
+						table.insert(by_line[k], t)
+					else
+						by_file[a.path] = by_file[a.path] or {}
+						table.insert(by_file[a.path], t)
+					end
+				end
+			end
+		end
+	end
+
+	local agent_idx, agent_total = model.position(all_ordered, s.sel, function(t)
+		return t.author == "agent" and model.visible(t, s.filter)
+	end)
+
+	local header_node = ui_kit.header({
+		title = review.title or (tostring(review.head or "") .. " vs " .. tostring(review.base or "")),
+		counts = counts,
+		read_only = ro,
+		state = review.state,
+		round = review.round,
+		branch = review.head,
+		base = review.base,
+		additions = total_add,
+		deletions = total_del,
+		agent_index = agent_idx,
+		agent_total = agent_total,
+		menu_label = "Diff Options",
+		sending = s.ask ~= nil and s.ask.status == "sending",
+		menu_items = ({
+			{ id = "mode_unified", label = "Unified diff", radio = "diff_mode", checked = not s.split_mode },
+			{ id = "mode_split", label = "Side-by-side diff", radio = "diff_mode", checked = s.split_mode },
+			"-",
+			{ id = "toggle_wrap", label = "Word wrap", checked = s.wrap },
+			{ id = "toggle_fold_viewed", label = "Auto-fold viewed files", checked = s.fold_viewed },
+			{ id = "toggle_since", label = "Since last look", checked = s.since },
+			"-",
+			{ id = "collapse_all", label = "Collapse all threads", keys = { "X" } },
+			{ id = "expand_all", label = "Expand all threads" },
+			{ id = "mark_all_viewed", label = "Mark all files viewed", keys = { "V" } },
+			"-",
+			{ id = "refresh", label = "Refresh" },
+			{ id = "help", label = "Keyboard shortcuts", keys = { "?" } },
+		} :: { any }),
+	})
+
+	local bar_left: { Node } = {
+		ui.button("", {
+			size = "sm",
+			variant = "quiet",
+			icon = "sidebar",
+			on = s.sidebar,
+			title = if s.sidebar then "Hide sidebar" else "Show sidebar",
+			actions = { click = "toggle_sidebar" },
+		}),
+		ui.node("tabs", {
+			key = "scope",
+			variant = "segmented",
+			active = s.scope,
+			items = {
+				{ id = "combined", label = "All changes" },
+				{ id = "commits", label = "Commits", badge = tostring(#commits) },
+			},
+		}),
+	}
+	if s.since then
+		table.insert(bar_left, ui.button("Since last look ×", {
+			size = "sm",
+			variant = "quiet",
+			tone = "accent",
+			title = "Clear since-last-look filter",
+			actions = { click = "toggle_since" },
+		}))
+	end
+	local toolbar_node = ui.node("row", { key = "bar", justify = "between", align = "center", gap = "sm", wrap = true }, {
+		ui.node("row", { gap = "sm", align = "center", wrap = true }, bar_left),
+		ui_kit.filter_tabs(s.filter, filter_counts),
+	})
+
+	local diff_parent_id = if s.sidebar then "main.split.diff" else "main.diff"
+	local diff_kids: { Node } = {}
+	local shown_threads: { [string]: boolean } = {}
+	local c = s.compose
+
+	local function make_thread(t: model.Thread, parent_id: string): Node
+		shown_threads[t.id] = true
+		local key_name = "t-" .. t.id
+		local full_id = parent_id .. "." .. key_name
+		track_reveal(key_name, full_id)
+		if c and c.thread == t.id and not ro then
+			focus_id = full_id .. ".compose.field"
+		end
+		return ui_kit.thread_card(t, {
+			selected = s.sel == t.id,
+			collapsed = collapsed(s, t),
+			read_only = ro,
+			colors = colors,
+			compose = c,
+			parent_id = parent_id,
+		})
+	end
+
+	local function make_new_composer(parent_id: string, title: string, anchor_label: string): Node
+		local comp = c :: Compose
+		focus_id = parent_id .. ".pending.field"
+		return ui_kit.composer_card({
+			key = "pending",
+			title = title,
+			anchor_label = anchor_label,
+			text = comp.text,
+			severity = comp.severity or "question",
+			show_severity = true,
+		})
+	end
+
+	-- Review-level threads
+	if #by_review > 0 or (c and c.kind == "new" and c.path == nil) then
+		local rev_id = diff_parent_id .. ".rev"
+		local rev_kids: { Node } = {}
+		for _, t in by_review do
+			table.insert(rev_kids, make_thread(t, rev_id))
+		end
+		if c and c.kind == "new" and c.path == nil then
+			table.insert(rev_kids, make_new_composer(rev_id, "New review comment", "review"))
+		end
+		table.insert(diff_kids, ui.node("col", { key = "rev", gap = "sm" }, rev_kids))
+	end
+
+	-- Diff body
+	if s.scope == "commits" and #commits == 0 then
+		table.insert(diff_kids, ui.text({ ui.span("No commits between base and head.", "muted") }))
 	elseif s.diff == nil then
-		table.insert(main, ui.progress(nil, "Loading diff"))
-	end
-	local lo, hi = s.cursor, s.cursor
-	if s.anchor then
-		lo, hi = math.min(s.anchor :: number, s.cursor), math.max(s.anchor :: number, s.cursor)
-	end
-	local viewed_files: { [string]: boolean } = {}
-	local cc = s.data.commits[s.commit]
-	if cc then
-		for _, f in cc.files do
-			viewed_files[f.path] = f.viewed
+		table.insert(diff_kids, ui.progress(nil, "Loading diff"))
+	elseif #(s.diff :: { any }) == 0 then
+		table.insert(diff_kids, ui.text({ ui.span("No file changes to show.", "muted") }))
+	else
+		local lo, hi = s.cursor, s.cursor
+		if s.anchor then
+			lo, hi = math.min(s.anchor :: number, s.cursor), math.max(s.anchor :: number, s.cursor)
 		end
-	end
-	local file_kids: { Node }? = nil
-	local file_i = 0
-	local function flush()
-		if file_kids then
-			table.insert(main, keyed(ui.col(file_kids :: { Node }), "f" .. tostring(file_i), { gap = "none" }))
+
+		local rows_by_file: { [number]: { { idx: number, row: Row } } } = {}
+		for i, r in s.rows do
+			if r.kind ~= "file" then
+				rows_by_file[r.file_idx] = rows_by_file[r.file_idx] or {}
+				table.insert(rows_by_file[r.file_idx], { idx = i, row = r })
+			end
 		end
-	end
-	for i, r in s.rows do
-		if r.kind == "file" then
-			flush()
-			file_i += 1
-			local v = viewed_files[r.path or ""] == true
-			file_kids = {
-				keyed(ui.row({
-					ui.text({ ui.span(r.path or "", "path strong"), ui.span("  " .. tostring(r.text), "muted") }),
-					ui.badge(if v then "viewed" else "not viewed", if v then "success" else "muted"),
-				}), "h"),
+
+		for fi, f in s.diff :: { any } do
+			local fkey = "f" .. tostring(fi)
+			local file_id = diff_parent_id .. "." .. fkey
+			track_reveal(fkey, file_id)
+
+			local fe = file_by_path[f.path]
+			local file_viewed = fe ~= nil and fe.viewed == true
+			local fadd, fdel = 0, 0
+			if fe and (fe.additions or fe.deletions) then
+				fadd = fe.additions or 0
+				fdel = fe.deletions or 0
+			else
+				fadd, fdel = model.file_diff_stats(f)
+			end
+			local ft_count = file_thread_counts[f.path] or 0
+			local folded = is_file_folded(s, f.path, file_viewed)
+
+			local head_left: { Node } = {
+				ui.button("", {
+					size = "sm",
+					variant = "quiet",
+					icon = if folded then "chev-r" else "chev",
+					title = if folded then "Expand file" else "Fold file",
+					actions = { click = "fold_file=" .. f.path },
+				}),
+				status_badge(f.status),
+				ui.text({
+					ui.span(
+						if f.old_path and f.old_path ~= f.path then (f.old_path .. " → " .. f.path) else f.path,
+						"mono strong"
+					),
+				}),
 			}
-			local f = s.diff and (s.diff :: { any })[file_i]
-			if f and s.diff_sha and model.is_media(f.path) then
-				table.insert(file_kids :: { Node }, media_pair(s, f, s.diff_sha :: string, "m" .. tostring(file_i)))
+			if fadd > 0 then
+				table.insert(head_left, ui.text({ ui.span("+" .. tostring(fadd), "success mono") }))
 			end
-			if s.split and f then
-				table.insert(file_kids :: { Node }, split_node(f))
+			if fdel > 0 then
+				table.insert(head_left, ui.text({ ui.span("-" .. tostring(fdel), "error mono") }))
 			end
-		elseif file_kids then
-			local kids = file_kids :: { Node }
-			if r.kind == "hunk" and not s.split then
-				table.insert(kids, keyed(ui.text({ ui.span("@@ " .. (r.text or ""), "muted") }), r.key, { role = "trv-hunk" }))
-			elseif r.kind == "line" and not s.split then
-				table.insert(kids, line_node(s, r, i, lo, hi))
-			elseif r.kind == "thread" then
-				local t = find(s, r.thread)
-				if t then
-					table.insert(kids, thread_card(s, t, colors))
+			if ft_count > 0 then
+				table.insert(head_left, ui.badge(tostring(ft_count), "accent"))
+			end
+
+			local head_right: { Node } = {}
+			if not ro then
+				table.insert(head_right, ui.button("Comment", {
+					size = "sm",
+					variant = "quiet",
+					icon = "message",
+					actions = { click = "file_comment=" .. f.path },
+				}))
+			end
+			table.insert(head_right, ui.button("Open", {
+				size = "sm",
+				variant = "quiet",
+				icon = "open",
+				actions = { click = "open_file=" .. f.path },
+			}))
+			if not ro then
+				table.insert(head_right, ui.button("Viewed", {
+					size = "sm",
+					variant = "quiet",
+					icon = "check",
+					on = file_viewed,
+					actions = { click = "toggle_viewed=" .. f.path },
+				}))
+			end
+
+			local file_kids: { Node } = {
+				ui.node("row", { key = "h", role = "trv-file-head", justify = "between", align = "center", gap = "sm", wrap = true }, {
+					ui.node("row", { gap = "sm", align = "center", wrap = true }, head_left),
+					ui.node("row", { gap = "xs", align = "center" }, head_right),
+				}),
+			}
+
+			if not folded then
+				if model.is_media(f.path) then
+					local mp = media_pair(s, f, "m" .. tostring(fi))
+					if mp then
+						table.insert(file_kids, mp)
+					end
 				end
-			elseif r.kind == "pending" then
-				local c = s.compose :: Compose
-				local what = if c.from then string.format("lines %d-%d (%s)", c.from :: number, c.to :: number, tostring(c.side)) else "the file"
-				table.insert(kids, ui.card({ ui.span("New comment ", "strong"), ui.span("on " .. what, "muted") }, { field(s) }, { key = "pending", tone = "accent" }))
-			end
-		else
-			-- Threads on lines no longer in the diff, before any file.
-			if r.kind == "thread" then
-				local t = find(s, r.thread)
-				if t then
-					table.insert(main, thread_card(s, t, colors))
+
+				for _, t in (by_file[f.path] or {}) :: { model.Thread } do
+					table.insert(file_kids, make_thread(t, file_id))
+				end
+				if c and c.kind == "new" and c.path == f.path and c.from == nil then
+					table.insert(file_kids, make_new_composer(file_id, "New file comment", f.path))
+				end
+
+				local pending_rendered = false
+				if not s.split_mode then
+					for _, entry in (rows_by_file[fi] or {}) :: { { idx: number, row: Row } } do
+						local r = entry.row
+						local idx = entry.idx
+						if r.kind == "hunk" then
+							local hspans: { Span } = { ui.span(r.text or "@@", "accent mono") }
+							if r.ctx then
+								table.insert(hspans, ui.span(" " .. r.ctx, "muted"))
+							end
+							table.insert(file_kids, ui_kit.keyed(ui.text(hspans), r.key, { role = "trv-hunk" }))
+						elseif r.kind == "line" then
+							track_reveal(r.key, file_id .. "." .. r.key)
+							table.insert(file_kids, line_node(s, r, idx, lo, hi))
+							if s.anchor ~= nil and s.anchor ~= s.cursor and idx == hi and not ro then
+								local r_path, r_side, r_from, r_to = selected_lines(s)
+								if r_path == f.path and r_from and r_to then
+									table.insert(file_kids, ui.node("row", {
+										key = "range-bar",
+										role = "trv-range-bar",
+										justify = "between",
+										align = "center",
+										gap = "sm",
+									}, {
+										ui.text({ ui.span(string.format("Lines %d–%d (%s)", r_from, r_to, tostring(r_side)), "strong") }),
+										ui.node("row", { gap = "xs", align = "center" }, {
+											ui.button("Comment", {
+												size = "sm",
+												variant = "primary",
+												icon = "message",
+												keys = { "c" },
+												actions = { click = "comment_range" },
+											}),
+											ui.button("Clear", {
+												size = "sm",
+												variant = "quiet",
+												keys = { "escape" },
+												actions = { click = "clear_range" },
+											}),
+										}),
+									}))
+								end
+							end
+							local function attach_line(side: string, n: number?)
+								if not n then
+									return
+								end
+								for _, t in (by_line[f.path .. "\0" .. side .. "\0" .. tostring(n)] or {}) :: { model.Thread } do
+									table.insert(file_kids, make_thread(t, file_id))
+								end
+								if c and c.kind == "new" and c.path == f.path and c.side == side and c.to == n and not pending_rendered then
+									pending_rendered = true
+									table.insert(file_kids, make_new_composer(
+										file_id,
+										"New comment",
+										model.format_anchor({ kind = "lines", path = c.path, side = c.side, line_start = c.from, line_end = c.to })
+									))
+								end
+							end
+							attach_line("new", r.new)
+							if r.lk == "del" then
+								attach_line("old", r.old)
+							end
+						end
+					end
+				else
+					local chunks = model.chunk_hunks(f.hunks or {}, by_line, f.path)
+					for ci, chunk in chunks do
+						if chunk.kind == "diff" then
+							table.insert(file_kids, ui.node("diff", {
+								key = "d" .. tostring(ci),
+								mode = "split",
+								path = f.path,
+								hunks = chunk.hunks,
+								wrap = s.wrap,
+							}))
+						else
+							for _, t in chunk.threads do
+								table.insert(file_kids, make_thread(t, file_id))
+							end
+						end
+					end
+					if c and c.kind == "new" and c.path == f.path and c.from ~= nil then
+						pending_rendered = true
+						table.insert(file_kids, make_new_composer(
+							file_id,
+							"New comment",
+							model.format_anchor({ kind = "lines", path = c.path, side = c.side, line_start = c.from, line_end = c.to })
+						))
+					end
 				end
 			end
+
+			table.insert(diff_kids, ui.node("col", { key = fkey, gap = "xs" }, file_kids))
 		end
 	end
-	flush()
-	return { main = ui.col(main), layer = if s.help then help_layer() else nil }
+
+	-- Unmatched threads in current scope whose file/line is no longer in the diff
+	local unmatched_kids: { Node } = {}
+	local unmatched_id = diff_parent_id .. ".unmatched"
+	for _, t in scope_threads do
+		if not shown_threads[t.id] and model.visible(t, s.filter) then
+			table.insert(unmatched_kids, make_thread(t, unmatched_id))
+		end
+	end
+	if #unmatched_kids > 0 then
+		table.insert(diff_kids, ui.node("col", { key = "unmatched", gap = "sm" }, unmatched_kids))
+	end
+
+	local diff_pane = ui.node("col", { key = "diff", gap = "md" }, diff_kids)
+	local body_node: Node
+	if s.sidebar then
+		local side_kids: { Node } = {}
+		if s.scope == "commits" and #commits > 0 then
+			local seen_i = 0
+			for i, cm in commits do
+				if cm.sha == s.data.last_look then
+					seen_i = i
+				end
+			end
+			local commit_items: { Node } = {}
+			for i, cm in commits do
+				local tc = commit_thread_counts[cm.sha] or 0
+				local value: { Span } = {}
+				if tc > 0 then
+					table.insert(value, ui.span(tostring(tc), "accent mono"))
+				end
+				if s.data.last_look and i > seen_i then
+					table.insert(value, ui.span((if #value > 0 then " " else "") .. "new", "accent"))
+				end
+				table.insert(commit_items, ui.node("item", {
+					key = "c" .. tostring(i),
+					title = cm.sha .. " " .. cm.subject,
+					label = { ui.span(string.sub(cm.sha, 1, 7) .. " ", "muted mono"), ui.span(cm.subject) },
+					value = value,
+				}))
+			end
+			table.insert(side_kids, ui.node("list", {
+				key = "commits",
+				selected = "main.split.side.commits.c" .. tostring(s.commit),
+			}, commit_items))
+		end
+
+		local folders = model.build_file_tree(files, scope_threads, s.filter)
+		ensure_open_dirs(s, folders)
+		local active_path = s.rows[s.cursor] and s.rows[s.cursor].path
+		table.insert(side_kids, ui_kit.file_tree(folders, {
+			active_path = active_path,
+			open_dirs = s.open_dirs,
+			key = "files",
+			parent_id = "main.split.side",
+		}))
+
+		local sidebar_pane = ui.node("col", { key = "side", gap = "sm" }, side_kids)
+		body_node = ui.node("split", {
+			key = "split",
+			grow = 1,
+			sizes = s.split_sizes,
+			min = { "20ch", "36ch" },
+			variant = "hairline",
+		}, { sidebar_pane, diff_pane })
+	else
+		body_node = diff_pane
+	end
+
+	local main_kids: { Node } = { header_node, toolbar_node }
+	if s.err then
+		table.insert(main_kids, ui.text({ ui.span(s.err :: string, "error") }))
+	end
+	table.insert(main_kids, body_node)
+
+	local scope_label = if s.scope == "combined"
+		then "All changes"
+		else string.format("Commit %d/%d", s.commit, #commits)
+
+	local out = {
+		main = ui.node("col", { gap = "md", h = "100%" }, main_kids),
+		dock = ui_kit.status_dock({
+			counts = counts,
+			filter = s.filter,
+			scope_label = scope_label,
+			ask = s.ask,
+			mode = "git",
+			read_only = ro,
+		}),
+		layer = if s.help then ui_kit.help_layer("git") else nil,
+	}
+	return out, reveal_id, focus_id
 end
 
--- Node id of a row (for `reveal` and `focus`).
-local function row_node_id(s: State, key: string): string?
-	local fi = 0
-	for _, r in s.rows do
-		if r.kind == "file" then
-			fi += 1
-		end
-		if r.key == key then
-			return if fi == 0 then "main." .. key else "main.f" .. tostring(fi) .. "." .. key
-		end
-	end
-	return nil
-end
+-- ---------- events ----------
 
 local function event(s: State, ev: any, cx: BlockCx)
 	if ev.ev == "focus" and s.compose then
 		cx:frame({ { "focus", ev.id } })
 		return
 	end
+	if ev.ev == "change" and ev.id == "main.split" and type(ev.value) == "table" and #ev.value == 2 then
+		s.split_sizes = { tonumber(ev.value[1]) or 0.24, tonumber(ev.value[2]) or 0.76 }
+		return
+	end
+	if ev.ev == "select" then
+		local id = tostring(ev.id or "")
+		local item = tostring(ev.item or "")
+		if string.match(id, "%.scope$") then
+			if item == "combined" or item == "commits" then
+				set_scope(s, item :: Scope)
+			end
+		elseif string.match(id, "%.filter$") then
+			if item == "all" or item == "open" or item == "agent" or item == "blocking" then
+				s.filter = item :: model.Filter
+			end
+		elseif string.match(id, "%.severity$") then
+			if s.compose and s.compose.kind == "new" and (item == "question" or item == "nit" or item == "blocking") then
+				s.compose.severity = item
+			end
+		elseif string.match(id, "%.commits$") then
+			local ci = tonumber(string.match(item, "c(%d+)$"))
+			if ci then
+				show_commit(s, ci)
+			end
+		elseif string.match(id, "%.files$") then
+			local dir = string.match(item, "dir:(.+)$")
+			if dir then
+				s.open_dirs[dir] = not s.open_dirs[dir]
+			else
+				local file = string.match(item, "file:(.+)$")
+				if file then
+					jump_to_file(s, file)
+				end
+			end
+		end
+		return
+	end
 	if ev.ev ~= "action" or type(ev.act) ~= "string" then
 		return
 	end
 	local name: string = ev.act
-	local value: string? = if ev.value ~= "" then ev.value else nil
-	local safe = name == "select" or name == "copy" or name == "help" or name == "filter" or name == "agent_next" or name == "agent_prev" or name == "line" or name == "commit" or name == "split" or name == "since"
-	if read_only(s) and not safe then
+	local value: string? = if ev.value ~= nil and ev.value ~= "" then tostring(ev.value) else nil
+	local ro = read_only(s)
+	local safe = name == "select"
+		or name == "collapse"
+		or name == "toggle"
+		or name == "copy"
+		or name == "help"
+		or name == "filter"
+		or name == "agent_next"
+		or name == "agent_prev"
+		or name == "line"
+		or name == "open"
+		or name == "open_file"
+		or name == "fold_file"
+		or name == "toggle_sidebar"
+		or name == "mode_unified"
+		or name == "mode_split"
+		or name == "toggle_wrap"
+		or name == "toggle_fold_viewed"
+		or name == "toggle_since"
+		or name == "collapse_all"
+		or name == "expand_all"
+		or name == "refresh"
+		or name == "clear_range"
+		or (name == "reopen" and value == nil)
+	if ro and not safe then
 		return
 	end
 	local shift = false
-	for _, m in ev.mods or {} do
+	for _, m in (ev.mods or {}) :: { string } do
 		if m == "shift" then
 			shift = true
 		end
 	end
 	if name == "line" and value then
-		for i, r in s.rows do
-			if r.key == value then
-				verb(s, if shift then "extend" else "line", tostring(i))
+		local idx = tonumber(value)
+		if idx and s.rows[idx] and s.rows[idx].kind == "line" then
+			if shift then
+				s.anchor = s.anchor or s.cursor
+			else
+				s.anchor = nil
 			end
+			s.cursor = idx
 		end
-	elseif name == "split" then
-		s.split = not s.split
-	elseif name == "since" then
+	elseif name == "toggle_sidebar" then
+		s.sidebar = not s.sidebar
+	elseif name == "mode_unified" then
+		s.split_mode = false
+	elseif name == "mode_split" then
+		s.split_mode = true
+	elseif name == "toggle_wrap" then
+		s.wrap = not s.wrap
+	elseif name == "toggle_fold_viewed" then
+		s.fold_viewed = not s.fold_viewed
+	elseif name == "toggle_since" then
 		s.since = not s.since
 		s.commit = 1
 		s.diff = nil
 		s.diff_sha = nil
 		load(s)
-	elseif name == "send" then
+	elseif name == "collapse_all" then
+		s.all_collapsed = true
+		s.open = {}
+	elseif name == "expand_all" then
+		s.all_collapsed = false
+		s.open = {}
+	elseif name == "mark_all_viewed" then
+		viewed(s, true)
+	elseif name == "refresh" then
+		s.first = true
+		load(s)
+	elseif name == "fold_file" and value then
+		local cur = is_file_folded(s, value, viewed_map(s)[value] == true)
+		s.file_folded[value] = not cur
+	elseif name == "file_comment" and value then
+		s.file_folded[value] = false
+		s.compose = { kind = "new", path = value, text = "", severity = "question" }
+	elseif name == "open_file" and value and s.data then
+		act.open_place(s.cx, s.data.review.root .. "/" .. value, 1)
+	elseif name == "toggle_viewed" and value then
+		viewed(s, false, value)
+	elseif name == "comment_range" then
+		apply_selection(s, nil)
+	elseif name == "clear_range" then
+		s.anchor = nil
+	elseif name == "save_compose" then
+		save_compose(s)
+	elseif name == "cancel_compose" then
+		s.compose = nil
+	elseif name == "retry_ask" then
 		ask(s, nil)
+	elseif name == "approve" and s.rv then
+		write(s, { "review", "close", s.rv :: string, "--state", "approved" })
+	elseif name == "reopen" and value == nil and ro and s.rv then
+		write(s, { "review", "reopen", s.rv :: string })
 	else
 		verb(s, name, value)
 	end
-	build_rows(s)
 end
 
--- The window's selection for `c`: lines under the selected text.
 apply_selection = function(s: State, ranges: { any }?)
 	local first, last
 	for _, r in (ranges or {}) :: { any } do
-		local key = string.match(r.node or "", "^main%.f%d+%.(f%d+h%d+l%d+)$")
-		if key then
+		local line_key = string.match(r.node or "", "(f%d+h%d+l%d+)$")
+		if line_key then
 			for i, row in s.rows do
-				if row.key == key then
+				if row.key == line_key then
 					first = if first then math.min(first, i) else i
 					last = if last then math.max(last, i) else i
 				end
@@ -1034,18 +1540,29 @@ apply_selection = function(s: State, ranges: { any }?)
 	end
 	local path, side, from, to = selected_lines(s)
 	if path then
-		s.compose = { kind = "new", path = path, side = side, from = from, to = to, text = "" }
+		s.file_folded[path] = false
+		s.compose = { kind = "new", path = path, side = side, from = from, to = to, text = "", severity = "question" }
 		s.anchor = nil
-		build_rows(s)
 	end
 	s.cx:render()
 end
 
 function M.files(s: State): { any }
 	local out = {}
-	if s.data then
-		for ci, c in s.data.commits do
-			for _, f in c.files do
+	if not s.data then
+		return out
+	end
+	if s.scope == "combined" and s.data.combined_files then
+		for _, f in s.data.combined_files do
+			table.insert(out, {
+				path = "0\0" .. f.path,
+				label = f.path,
+				detail = "all changes" .. (if f.viewed then " · viewed" else ""),
+			})
+		end
+	else
+		for ci, c in (s.data.commits or {}) :: { any } do
+			for _, f in (c.files or {}) :: { any } do
 				table.insert(out, {
 					path = tostring(ci) .. "\0" .. f.path,
 					label = f.path,
@@ -1059,21 +1576,22 @@ end
 
 function M.goto_file(s: State, file: string)
 	local ci, path = string.match(file, "^(%d+)%z(.*)$")
-	if not ci then
+	if not ci or not path then
 		return
 	end
 	local n = tonumber(ci) :: number
-	if n ~= s.commit then
-		show_commit(s, n)
-	end
-	for i, r in s.rows do
-		if r.kind == "line" and r.path == path then
-			s.cursor = i
-			s.anchor = nil
-			s.scroll = r.key
-			break
+	if n == 0 then
+		if s.scope ~= "combined" then
+			s.pending_goto = path
+			set_scope(s, "combined")
+			return
 		end
+	elseif s.scope ~= "commits" or n ~= s.commit then
+		s.pending_goto = path
+		set_scope(s, "commits", n)
+		return
 	end
+	jump_to_file(s, path)
 	s.cx:render()
 end
 
@@ -1083,13 +1601,30 @@ end
 
 function M.define()
 	tern.block.define("review-git", {
-		init = function(cx, args, _saved)
+		font = "sans",
+		init = function(cx, args, saved)
+			local sv = if type(saved) == "table" then saved else nil
+			local scope: Scope = if sv and (sv.scope == "combined" or sv.scope == "commits") then sv.scope else "combined"
+			local split_sizes = { 0.24, 0.76 }
+			if sv and type(sv.split_sizes) == "table" and #sv.split_sizes == 2 then
+				local a, b = tonumber(sv.split_sizes[1]), tonumber(sv.split_sizes[2])
+				if a and b then
+					split_sizes = { a, b }
+				end
+			end
 			local s: State = {
 				cx = cx,
 				pointer = args[1] or "",
 				rv = nil,
 				data = nil,
-				commit = 1,
+				scope = scope,
+				sidebar = if sv and type(sv.sidebar) == "boolean" then sv.sidebar else true,
+				split_sizes = split_sizes,
+				split_mode = if sv and type(sv.split_mode) == "boolean" then sv.split_mode else false,
+				wrap = if sv and type(sv.wrap) == "boolean" then sv.wrap else false,
+				fold_viewed = if sv and type(sv.fold_viewed) == "boolean" then sv.fold_viewed else true,
+				since = if sv and type(sv.since) == "boolean" then sv.since else false,
+				commit = if sv and type(sv.commit) == "number" and sv.commit >= 1 then sv.commit else 1,
 				diff = nil,
 				diff_sha = nil,
 				rows = {},
@@ -1097,6 +1632,8 @@ function M.define()
 				anchor = nil,
 				sel = nil,
 				open = {},
+				open_dirs = {},
+				file_folded = {},
 				all_collapsed = false,
 				filter = "all",
 				help = false,
@@ -1109,8 +1646,7 @@ function M.define()
 				first = true,
 				waiting_agent = false,
 				scroll = nil,
-				split = false,
-				since = false,
+				pending_goto = nil,
 			}
 			shared.register(cx.pane, s, {
 				changed = function(st: State, line: any)
@@ -1145,8 +1681,19 @@ function M.define()
 			load(s)
 			return s
 		end,
+		save = function(s: State)
+			return {
+				scope = s.scope,
+				sidebar = s.sidebar,
+				split_sizes = s.split_sizes,
+				split_mode = s.split_mode,
+				wrap = s.wrap,
+				fold_viewed = s.fold_viewed,
+				since = s.since,
+				commit = s.commit,
+			}
+		end,
 		unmount = function(s, cx)
-			-- Closing the block is the reviewer's last look at these commits.
 			if s.rv and not read_only(s) then
 				trv.run({ "review", "seen", s.rv :: string }, nil, function() end)
 			end
@@ -1158,22 +1705,14 @@ function M.define()
 			end
 			return nil
 		end,
-		font = "sans",
 		view = function(s, cx)
-			local v = view(s, cx)
-			if s.scroll then
-				local id = row_node_id(s, s.scroll :: string)
+			local v, reveal_id, focus_id = build_view(s)
+			if reveal_id then
 				s.scroll = nil
-				if id then
-					cx:frame({ { "reveal", id, "nearest" } })
-				end
+				cx:frame({ { "reveal", reveal_id, "nearest" } })
 			end
-			if s.compose then
-				local c = s.compose :: Compose
-				local id = row_node_id(s, if c.kind == "new" then "pending" else "t-" .. tostring(c.thread))
-				if id then
-					cx:frame({ { "focus", id .. ".field" } })
-				end
+			if focus_id then
+				cx:frame({ { "focus", focus_id } })
 			end
 			return v
 		end,

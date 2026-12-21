@@ -33,6 +33,23 @@ fn every_fixture_opens_and_keeps_its_data() {
         assert_eq!(s["threads"][0]["messages"].as_array().unwrap().len(), 2, "v{v}");
         assert_eq!(s["threads"][0]["severity"], "blocking");
         assert_eq!(user_version(&env.db()), trv_store::schema_version());
+        let c = Connection::open(env.db()).unwrap();
+        let fk_rows: usize = c
+            .prepare("PRAGMA foreign_key_check")
+            .unwrap()
+            .query_map([], |_| Ok(()))
+            .unwrap()
+            .count();
+        assert_eq!(fk_rows, 0, "v{v} foreign_key_check");
+        // Verify v3 allows inserting a combined-diff lines thread (sha IS NULL).
+        let repo = env.repo(&format!("git-v{v}"));
+        env.git(&repo, &["checkout", "-qb", "feat"]);
+        env.commit(&repo, "a.rs", "fn a() {}\n", "add a");
+        let rv = env.trv_at(&repo, &["review", "create", "--base", "main"]).ok()["id"].as_str().unwrap().to_string();
+        let t = env
+            .trv_at(&repo, &["thread", "add", &rv, "--file", "a.rs", "--side", "new", "--lines", "1-1", "--body", "combined"])
+            .ok();
+        assert!(t["thread"]["anchor"]["sha"].is_null(), "v{v} combined thread sha should be null");
     }
 }
 

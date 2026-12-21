@@ -76,6 +76,8 @@ pub struct CommitFile {
     pub old_path: Option<String>,
     pub status: FileStatus,
     pub viewed: bool,
+    pub additions: u32,
+    pub deletions: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -198,6 +200,12 @@ pub struct ReviewShow {
     pub documents: Option<Vec<Document>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commits: Option<Vec<Commit>>,
+    /// Code reviews: files changed across the combined branch diff.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub combined_files: Option<Vec<CommitFile>>,
+    /// Code reviews: parsed hunks of the combined branch diff (`--combined`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub combined_diff: Option<Vec<FileDiff>>,
     /// Code reviews: sha of the newest commit at the reviewer's last look (`review seen`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_look: Option<String>,
@@ -319,7 +327,7 @@ pub struct RoundSent {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ViewedMark {
-    /// Commit sha (`git` reviews); null for `doc` reviews.
+    /// Commit sha (`git` per-commit marks); null for `doc` reviews and `git` combined-diff marks.
     pub sha: Option<String>,
     pub path: String,
     /// The mark still matches the current content.
