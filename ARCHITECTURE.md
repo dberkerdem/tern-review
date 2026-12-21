@@ -114,11 +114,13 @@ Each expanded file shares one frame across its header, document or diff, and ins
 
 Both blocks use a resizable `split` with a **Files | Threads** sidebar. `b` toggles it even in a single-file document review. Files uses a native `tree`; Threads uses `ui_kit.thread_list`. Clicking a thread jumps to its anchor, switching file and commit as needed.
 
-Code reviews open in Working tree when there are local changes and no commits ahead of the base. The file tree and headers use Tern's bundled Material file/folder icons (`mi-*`). The tree shows `+N/-M`, viewed checks, open and unread thread badges, and a next-unviewed button (`u`). The block saves the sidebar layout in `save()`. With auto-fold enabled, `v` folds the viewed file and advances to the next unviewed file. Viewed files unfold on click or when their diff changes. `z` or Diff Options folds or expands all files. `Open` in a file header opens Tern's editor at the first changed line.
+Code reviews open in Working tree when there are local changes and no commits ahead of the base. The file tree and headers use Tern's bundled Material file/folder icons (`mi-*`). The tree shows `+N/-M`, viewed checks, and open and unread thread badges. Beside the sidebar progress bar are a next-unviewed button (`u`) and a compact **Unviewed only** toggle (tooltip: **Hide viewed files**) that filters the tree. The block saves the sidebar layout and filter in `save()`.
+
+With auto-fold enabled, `v` folds the viewed file and advances to the next unviewed file. Viewed files unfold on click or when their diff changes. `z` or Diff Options folds or expands all files. `Open` in a file header opens Tern's editor at the first changed line.
 
 The diff pane defaults to **One file** (GIT-12). Select a file in the tree, use the previous/next pager, or press `J`/`K`. `m` switches to **All files**, stacking the diffs in one scrollable view, and back. Independently, **Full file** (`w`) shows changes inline from the first line to the last and lets reviewers comment on unchanged lines. Both settings work in Unified and Split modes and persist in `save()`.
 
-Unified mode defaults to Tern's native `diff` nodes (`mode = "unified"`) for Tree-Sitter syntax highlighting and word-level emphasis in both Hunk and Full file views. Chunks break around the cursor line or selected range so those lines stay interactive, with a clickable `+` on the cursor line. Turning off **Syntax highlight** in **Diff Options** restores one clickable `text` node per line.
+Unified mode defaults to Tern's native `diff` nodes (`mode = "unified"`) for Tree-Sitter syntax highlighting and word-level emphasis in both Hunk and Full file views. When a reviewer drag-selects text inside a highlighted chunk and presses `c`, the plugin matches the selection to consecutive diff lines and anchors the comment to those lines. Chunks break around the cursor line or selected range so those lines stay interactive, with a clickable `+` on the cursor line. Turning off **Syntax highlight** in **Diff Options** restores one clickable `text` node per line.
 
 Split mode uses native `diff` nodes with `mode = "split"`. Both modes break chunks after anchored lines to place thread cards and comment fields directly below them.
 
@@ -795,7 +797,7 @@ The goal is the full product, MUST and SHOULD; no throwaway spike. The CLI comes
 | 3 | Does `cx.session:selection()` give `source.ranges` for text inside host-view `md` nodes? | Yes. A mouse selection plus `c` stored the exact quote. |
 | 4 | Can `cx.layout:focus` be called inside a route handler? | The route returns `{handled = true}` at once and focuses (or creates the block) after the async lookup; two quick opens give one block. |
 | 5 | Is one node per diff line fast at 5,000 lines (GIT-8)? | Yes, with host-view `text` nodes. A 5,000-line added file: block loaded in about 0.36 s, 100 `j` presses took 2.3 s over `tern ctl` (about 23 ms each, including the ctl round trip). |
-| 6 | Is word-level selection inside a diff line needed? | No. Code anchors are line ranges by design (`--lines`); `c` uses the cursor line or the ⇧↑/⇧↓ selection. |
+| 6 | Is word-level selection inside a diff line needed? | No. Code anchors are line ranges (`--lines`); `c` uses the lines covered by a mouse or keyboard selection, or the cursor line. |
 | 7 | Can end-to-end runs use a separate Tern state and `DATA` (`TERN_CONFIG_DIR=<tmp>`)? | Yes. `plugin/tests/e2e-setup.sh` and `e2e-run.sh` run all scenarios in their own daemon and window. |
 | 8 | Are file-block `selection` offsets into the raw file or Tern's buffer, for CRLF and BOM files? | Raw file. The plugin converts them to normalized offsets (drops the BOM, counts `\r\n` as one byte) before `--range`. |
 | 9 | Can a package mix host-view blocks and a UI bundle? | No. Any `[ui.*]` entry makes every block mount a UI bundle. Both blocks are host views (section 2.1). |

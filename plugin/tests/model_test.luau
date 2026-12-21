@@ -88,6 +88,32 @@ do
 	eq(model.step_change({}, 0, -1), nil, "no previous change")
 end
 
+do
+	local rows: { model.SelectionRow } = {
+		{ kind = "line", path = "a", text = "config.max_retries: 3," },
+		{ kind = "hunk", path = "b", text = "config.max_retries" },
+		{ kind = "line", path = "b", text = "config.max_retries: 3," },
+		{ kind = "line", path = "b", text = "  retry_delay: 5," },
+		{ kind = "line", path = "b", text = "  timeout: 15," },
+		{ kind = "line", path = "b", text = "config.max_retries: 3," },
+	}
+	local function selection(text: string, path: string?, cursor: number?, first: number?, last: number?)
+		local lo, hi = model.match_selected_lines(rows, text, path, cursor)
+		eq(lo, first, "selection start: " .. text)
+		eq(hi, last, "selection end: " .. text)
+	end
+	selection("config.max", nil, 5, 6, 6)
+	selection("max_retries", "b", 1, 3, 3)
+	selection("\r\nretries: 3,\r\nretry_delay: 5,\r\n  time\r\n", "b", 6, 3, 5)
+	selection("14 -   max_retries: 3,", "b", 3, 3, 3)
+	selection("+ retry_delay: 5,", nil, nil, 4, 4)
+	selection("max_retries\ndelay\ntimeout", nil, nil, nil, nil)
+	selection("max_retries\nconfig.max", nil, nil, nil, nil)
+	selection("", nil, nil, nil, nil)
+	selection("\n  \r\n", nil, nil, nil, nil)
+	selection("configXmax", nil, nil, nil, nil)
+end
+
 -- Filters.
 do
 	local resolved = t("c1", "reviewer", "a.md", 1, { status = "resolved" })

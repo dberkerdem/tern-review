@@ -71,6 +71,7 @@ export type DiffChunk =
 	| { kind: "threads", side: string, line: number, threads: { Thread } }
 
 export type WordSegment = { text: string, changed: boolean }
+export type SelectionRow = { kind: string, path: string?, text: string? }
 
 M.FILTERS = { "all", "agent", "open", "blocking" } :: { Filter }
 
@@ -521,6 +522,57 @@ function M.step(ordered: { Thread }, current: string?, dir: number, pred: (Threa
 		end
 	end
 	return nil
+end
+
+local function strip_gutter(line: string): (string, string?)
+	local stripped = line:match("^%s*%d+%s+[+%- ]%s*(%S.*)$") or line:match("^%s*[+%-]%s+(%S.*)$")
+	return line, stripped
+end
+
+local function matches_line(text: string, query: string, edge: boolean): boolean
+	if edge then
+		return text:find(query, 1, true) ~= nil
+	end
+	return text == query or text:match("^%s*(.-)%s*$") == query:match("^%s*(.-)%s*$")
+end
+
+function M.match_selected_lines(rows: { SelectionRow }, sel_text: string, preferred_path: string?, near_cursor: number?): (number?, number?)
+	local q: { { raw: string, stripped: string? } } = {}
+	for line in sel_text:gmatch("[^\r\n]+") do
+		if line:find("%S") then
+			local raw, stripped = strip_gutter(line)
+			table.insert(q, { raw = raw, stripped = stripped })
+		end
+	end
+	if #q == 0 then
+		return nil, nil
+	end
+
+	local best: number? = nil
+	local distance = math.huge
+	for i = 1, #rows - #q + 1 do
+		local path = rows[i].path
+		local d = math.abs(i - (near_cursor or 1))
+		if preferred_path and path ~= preferred_path then
+			d += #rows
+		end
+		if d >= distance then
+			continue
+		end
+		for j, query in q do
+			local row = rows[i + j - 1]
+			local text = row.text
+			local edge = j == 1 or j == #q
+			if row.kind ~= "line" or row.path ~= path or not text
+				or not (matches_line(text, query.raw, edge) or (query.stripped and matches_line(text, query.stripped, edge))) then
+				break
+			end
+			if j == #q then
+				best, distance = i, d
+			end
+		end
+	end
+	return best, if best then best + #q - 1 else nil
 end
 
 function M.change_runs(rows: { { kind: string, lk: string? } }): { number }

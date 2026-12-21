@@ -16,11 +16,10 @@ type Scope = "combined" | "working" | "commits"
 type Row = {
 	kind: string, -- "file" | "hunk" | "line"
 	lk: string?, -- "context" | "add" | "del"
-} & {
+} & model.SelectionRow & {
 	key: string,
 	file_idx: number,
 	path: string,
-	text: string?,
 	ctx: string?,
 	old: number?,
 	new: number?,
@@ -55,6 +54,7 @@ export type State = {
 	wrap: boolean,
 	syntax_diff: boolean,
 	fold_viewed: boolean,
+	only_unviewed: boolean,
 	since: boolean,
 	commit: number,
 	diff: { any }?,
@@ -958,7 +958,7 @@ local function verb(s: State, name: string, id: string?)
 	end
 end
 
-local apply_selection: (s: State, ranges: { any }?) -> ()
+local apply_selection: (s: State, ranges: { any }?, text: string?) -> ()
 
 -- ---------- keys ----------
 
@@ -1808,7 +1808,10 @@ local function build_view(s: State): (any, string?, string?)
 				parent_id = "main.split.side",
 			}))
 		else
-			table.insert(side_kids, ui_kit.viewed_meter(counts.files_viewed, counts.files_total, "next_unviewed"))
+			table.insert(side_kids, ui_kit.viewed_meter(counts.files_viewed, counts.files_total, "next_unviewed", {
+				only_unviewed = s.only_unviewed,
+				action = "toggle_unviewed",
+			}))
 			if s.scope == "commits" and #commits > 0 then
 				local seen_i = 0
 				for i, cm in commits do
@@ -1839,14 +1842,30 @@ local function build_view(s: State): (any, string?, string?)
 				}, commit_items))
 			end
 
-			local folders = model.build_file_tree(files, scope_threads, s.filter)
-			ensure_open_dirs(s, folders)
-			table.insert(side_kids, ui_kit.file_tree(folders, {
-				active_path = s.active_file,
-				open_dirs = s.open_dirs,
-				key = "files",
-				parent_id = "main.split.side",
-			}))
+			if s.only_unviewed and counts.files_viewed == #files then
+				table.insert(side_kids, ui_kit.empty_state({
+					variant = "inline", icon = "check", title = "All files viewed",
+					action_label = "Show all", action_id = "toggle_unviewed",
+				}))
+			else
+				local tree_files = files
+				if s.only_unviewed and counts.files_viewed > 0 then
+					tree_files = {}
+					for _, f in files do
+						if not f.viewed then
+							table.insert(tree_files, f)
+						end
+					end
+				end
+				local folders = model.build_file_tree(tree_files, scope_threads, s.filter)
+				ensure_open_dirs(s, folders)
+				table.insert(side_kids, ui_kit.file_tree(folders, {
+					active_path = s.active_file,
+					open_dirs = s.open_dirs,
+					key = "files",
+					parent_id = "main.split.side",
+				}))
+			end
 		end
 
 		local sidebar_pane = ui.node("col", { key = "side", gap = "sm" }, side_kids)
@@ -1983,6 +2002,7 @@ local function event(s: State, ev: any, cx: BlockCx)
 		or name == "agent_next"
 		or name == "agent_prev"
 		or name == "next_unviewed"
+		or name == "toggle_unviewed"
 		or name == "prev_file"
 		or name == "next_file"
 		or name == "goto"
@@ -2104,6 +2124,8 @@ local function event(s: State, ev: any, cx: BlockCx)
 		viewed(s, false, value)
 	elseif name == "next_unviewed" then
 		goto_next_unviewed(s)
+	elseif name == "toggle_unviewed" then
+		s.only_unviewed = not s.only_unviewed
 	elseif name == "comment_range" or name == "comment_cursor" then
 		apply_selection(s, nil)
 	elseif name == "clear_range" then
@@ -2141,8 +2163,9 @@ local function event(s: State, ev: any, cx: BlockCx)
 	end
 end
 
-apply_selection = function(s: State, ranges: { any }?)
-	local first, last
+apply_selection = function(s: State, ranges: { any }?, text: string?)
+	local first: number? = nil
+	local last: number? = nil
 	for _, r in (ranges or {}) :: { any } do
 		local line_key = string.match(r.node or "", "(f%d+h%d+l%d+)")
 		if line_key then
@@ -2154,8 +2177,11 @@ apply_selection = function(s: State, ranges: { any }?)
 			end
 		end
 	end
+	if not first and type(text) == "string" and text:find("%S") then
+		first, last = model.match_selected_lines(s.rows, text, s.active_file, s.cursor)
+	end
 	if first and last then
-		s.anchor = first
+		s.anchor = if first ~= last then first else nil
 		s.cursor = last
 		s.active_file = s.rows[last].path
 	end
@@ -2271,6 +2297,7 @@ function M.define()
 				wrap = if sv and type(sv.wrap) == "boolean" then sv.wrap else false,
 				syntax_diff = if sv and type(sv.syntax_diff) == "boolean" then sv.syntax_diff else true,
 				fold_viewed = if sv and type(sv.fold_viewed) == "boolean" then sv.fold_viewed else true,
+				only_unviewed = if sv then sv.only_unviewed == true else false,
 				since = if sv and type(sv.since) == "boolean" then sv.since else false,
 				commit = if sv and type(sv.commit) == "number" and sv.commit >= 1 then sv.commit else 1,
 				diff = nil,
@@ -2347,6 +2374,7 @@ function M.define()
 				wrap = s.wrap,
 				syntax_diff = s.syntax_diff,
 				fold_viewed = s.fold_viewed,
+				only_unviewed = s.only_unviewed,
 				since = s.since,
 				commit = s.commit,
 			}

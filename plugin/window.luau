@@ -259,7 +259,12 @@ tern.route.link(function(link, cx)
 		local pane = tonumber(p.pane)
 		local sel = pane and cx.session:selection(pane) or nil
 		local ranges = if sel and sel.source then sel.source.ranges else nil
-		send(cx, { op = "selection", token = p.token, ranges = ranges })
+		send(cx, {
+			op = "selection",
+			token = p.token,
+			ranges = ranges,
+			text = if sel and type(sel.text) == "string" then sel.text else tern.json.null,
+		})
 	elseif op == "sync" and p.pane then
 		local pane = tonumber(p.pane)
 		if pane then

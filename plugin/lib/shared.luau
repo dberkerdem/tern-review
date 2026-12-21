@@ -13,8 +13,8 @@ export type Handlers = {
 	notes: (state: any) -> { any },
 	-- An annotation click asked to select a thread.
 	select: (state: any, thread: string) -> (),
-	-- The window's selection for a `c` press (`nil` ranges: nothing selected).
-	selection: (state: any, ranges: { any }?) -> (),
+	-- The window's selection for a `c` press. Text can exist without source ranges.
+	selection: ((state: any, ranges: any, text: string?) -> ())?,
 	-- An ask changed state: `status` is "asked", "failed" or "done".
 	ask_update: (state: any, status: string, msg: string?) -> (),
 	-- `rv_42#c5` of the selected thread.
@@ -322,12 +322,12 @@ function M.mint_selection(pane: number): string
 	return t
 end
 
-function M.selection(token: string, ranges: { any }?)
+function M.selection(token: string, ranges: any, text: string?)
 	local pane = selections[token]
 	selections[token] = nil
 	local e = pane and blocks[pane]
-	if e then
-		e.h.selection(e.state, ranges)
+	if e and e.h.selection then
+		e.h.selection(e.state, ranges, text)
 	end
 end
 

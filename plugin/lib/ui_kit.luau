@@ -323,7 +323,11 @@ function M.thread_card(t: model.Thread, opts: ThreadOpts): Node
 			local msg_nodes: { Node } = {}
 			for _, m in t.messages do
 				local by = if m.author == "agent" then (t.source or "Agent") else "You"
-				local labels = { ui.text({ ui.span(by, "strong") }) }
+				local author_label = { ui.span(by, "strong") }
+				if type(m.round) == "number" then
+					table.insert(author_label, ui.span(" · r" .. tostring(m.round), "muted mono"))
+				end
+				local labels = { ui.text(author_label) }
 				if m.outcome then table.insert(labels, ui.badge(m.outcome, OUTCOME_TONES[m.outcome] or "neutral")) end
 				if m.draft then table.insert(labels, ui.badge("Draft", "accent")) end
 				table.insert(msg_nodes, ui.node("col", { key = m.id, gap = "xs" }, { toolbar(labels), ui.md(m.body, { run = false }) }))
@@ -380,21 +384,29 @@ function M.thread_card(t: model.Thread, opts: ThreadOpts): Node
 	}, children)
 end
 
-function M.viewed_meter(viewed: number, total: number, next_action: string?): Node
+function M.viewed_meter(viewed: number, total: number, next_action: string?, filter_opts: { only_unviewed: boolean, action: string }?): Node
 	local done = total > 0 and viewed >= total
-	local row: { Node } = {
-		M.keyed(ui.text({ ui.span(string.format("%d/%d viewed", viewed, total), if done then "success mono" else "muted mono") }),
-			"viewed-label", { role = "trv-count" }),
-	}
+	local buttons: { Node } = {}
+	if filter_opts then
+		table.insert(buttons, small("", filter_opts.action, {
+			icon = "eye-off",
+			on = filter_opts.only_unviewed,
+			title = if filter_opts.only_unviewed then "Show all files" else "Hide viewed files",
+		}))
+	end
 	if next_action and viewed < total then
-		table.insert(row, small("", next_action, {
+		table.insert(buttons, small("", next_action, {
 			icon = "arrow-down",
 			keys = { "u" },
 			title = "Next unviewed file (u)",
 		}))
 	end
 	return ui.node("col", { key = "progress", gap = "xs", role = "trv-progress" }, {
-		ui.node("row", { justify = "between", align = "center", gap = "xs", wrap = false }, row),
+		ui.node("row", { justify = "between", align = "center", gap = "xs", wrap = false }, {
+			M.keyed(ui.text({ ui.span(string.format("%d/%d", viewed, total), if done then "success mono" else "muted mono") }),
+				"viewed-label", { role = "trv-count" }),
+			ui.node("row", { align = "center", gap = "xs", wrap = false }, buttons),
+		}),
 		ui.node("meter", {
 			key = "viewed-meter",
 			value = if total > 0 then viewed / total else 0,

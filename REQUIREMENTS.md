@@ -80,7 +80,7 @@ MUST = first usable version of that target. SHOULD = later.
 | ID | Requirement | Level |
 |---|---|---|
 | GIT-1 | Switch between the combined branch diff, the working tree, an individual commit, and Since last look. | MUST |
-| GIT-2 | Line-level diff: a line cursor (`j`/`k` or arrows) where `c` comments on the cursor line with nothing selected, `⇧↑`/`⇧↓` extend the range line by line, and mouse drag in the gutter selects lines on the old or new side. | MUST |
+| GIT-2 | `c` anchors a comment to the selected lines or, with no selection, the cursor line (`j`/`k` or arrows). Select lines with `⇧↑`/`⇧↓`, drag in the old or new gutter, or drag-select text in a syntax-highlighted unified diff. | MUST |
 | GIT-3 | Mark one file or all files viewed in the current scope. A mark clears when that file's diff changes. | MUST |
 | GIT-4 | New commits on the branch appear in the list; combined-diff threads re-anchor against the updated branch diff, and rewritten commits (rebase) keep their per-commit threads and viewed marks when their patch is the same. Works in linked worktrees. | MUST |
 | GIT-5 | Unified diffs use Tern's native Tree-Sitter syntax highlighting and word-level emphasis by default in both Hunk and Full file views. Turn off **Syntax highlight** in **Diff Options** to make every line clickable. | MUST |
@@ -88,7 +88,7 @@ MUST = first usable version of that target. SHOULD = later.
 | GIT-7 | Since last look shows only the changes after the reviewer's last look, or the full branch diff if there is none. | MUST |
 | GIT-8 | A 5,000-line diff opens and scrolls without visible lag. | MUST |
 | GIT-9 | The combined branch diff (`base..HEAD`, starting at the merge base) is the default. With no commits ahead of the base and local changes, open Working tree instead. The combined diff has its own line anchors and viewed marks, separate from per-commit anchors and marks. | MUST |
-| GIT-10 | A resizable file tree shows per-file `+N/-M` counts, viewed checks, and open and unread thread badges. Viewed files fold in the diff and unfold on click or when their diff changes. `z` or Diff Options folds or expands all files. `Open` in a file header opens Tern's editor at the first changed line. | MUST |
+| GIT-10 | A resizable file tree shows per-file `+N/-M` counts, viewed checks, and open and unread thread badges. A compact **Unviewed only** toggle beside the sidebar progress bar hides viewed files from the tree. Viewed files fold in the diff and unfold on click or when their diff changes. `z` or Diff Options folds or expands all files. `Open` in a file header opens Tern's editor at the first changed line. | MUST |
 | GIT-11 | Working-tree scope (staged, unstaged, and untracked changes before committing), with line comments that follow code across edits and into commits, and separate viewed marks. | MUST |
 | GIT-12 | Show one file at a time by default with a previous/next file pager. `m` switches between One file and a stacked All files view. Full file (`w`, CLI `--full-file`) shows the entire changed file with diffs inline and allows comments on unchanged lines. `F7`/`⇧F7` (or `⌥↓`/`⌥↑`) jump to the next/previous change block in the current file, especially useful in Full file mode. | MUST |
 

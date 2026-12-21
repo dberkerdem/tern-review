@@ -32,7 +32,7 @@ tern.on("message", function(ev, cx)
 		shared.asked(data.ask, data.ok == true, data.agent)
 		return true
 	elseif op == "selection" then
-		shared.selection(data.token, data.ranges)
+		shared.selection(data.token, data.ranges, if type(data.text) == "string" then data.text else nil)
 		return true
 	elseif op == "notes" then
 		return shared.notes(data.pane)
