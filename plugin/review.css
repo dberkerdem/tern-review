@@ -58,6 +58,13 @@
   box-shadow: inset 0 -1px 0 var(--l1);
 }
 
+[data-surface="plugin.tern-review.review-git"] [data-role="trv-file-sec"] .sf-diff {
+  border-radius: 0;
+  box-shadow: none;
+  border: none;
+  background: transparent;
+}
+
 [data-surface="plugin.tern-review.review-git"] [data-role="trv-inline-slot"] {
   padding: 8px 12px;
 }

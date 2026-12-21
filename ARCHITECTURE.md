@@ -118,7 +118,11 @@ Code reviews open in Working tree when there are local changes and no commits ah
 
 The diff pane defaults to **One file** (GIT-12). Select a file in the tree, use the previous/next pager, or press `J`/`K`. `m` switches to **All files**, stacking the diffs in one scrollable view, and back. Independently, **Full file** (`w`) shows changes inline from the first line to the last and lets reviewers comment on unchanged lines. Both settings work in Unified and Split modes and persist in `save()`.
 
-Unified mode uses one interactive `text` node per diff line with native primary-ink typography styled via Tern theme tokens in `review.css`, word-level emphasis on paired modified lines (`model.word_diff`), and a clickable `+` comment affordance on the single focused cursor line. Split mode uses native `diff` nodes with `mode = "split"`. Chunks end at lines with threads so cards can appear directly below those lines without losing native syntax highlighting. Since last look uses the `last_look..head` range when available; closing the block records the newest commit with `trv review seen`.
+Unified mode defaults to Tern's native `diff` nodes (`mode = "unified"`) for Tree-Sitter syntax highlighting and word-level emphasis in both Hunk and Full file views. Chunks break around the cursor line or selected range so those lines stay interactive, with a clickable `+` on the cursor line. Turning off **Syntax highlight** in **Diff Options** restores one clickable `text` node per line.
+
+Split mode uses native `diff` nodes with `mode = "split"`. Both modes break chunks after anchored lines to place thread cards and comment fields directly below them.
+
+Since last look uses the `last_look..head` range when available; closing the block records the newest commit with `trv review seen`.
 
 Settings (plugin, `tern.kv`):
 - `cli_path`: default found once through the login shell's `PATH`, because Tern's daemon may not have `~/.cargo/bin` or `~/.local/bin`; a clear toast when the binary is missing.
@@ -737,7 +741,7 @@ Navigation rules (TERN-12, TERN-13, TERN-17):
 - Jumping to a thread marks it as seen (`trv thread seen`).
 - The block header includes ↓ / ↑ `agent` buttons, a counter (`agent 3/11`) showing position among visible attention threads (agent-opened threads and reviewer threads with unread agent replies), and an unread badge when unread replies exist.
 - In `review-doc`, `j`/`k` and `n`/`N` select the next thread card and expand it in place; there is no custom scrolling logic. Cards always show all their messages at full height: no inner scrolling and no paging inside a thread. Long threads are handled by collapsing (`x`/`X`). Mouse-selecting text in any `md` block and pressing `c` opens a new comment card under that block (DOC-3); `C` comments on the whole file.
-- In `review-git`, `j`/`k` (and `↓`/`↑`) move the line cursor, `⇧↑`/`⇧↓` extend the line range, mouse drag in the gutter selects lines, and `c` (or the inline `+` button on the cursor line) with nothing selected comments on the cursor line (GIT-2). Word-level selection inside a diff line is an open question (section 11, question 6); fallback is the line range.
+- In `review-git`, `j`/`k` (and `↓`/`↑`) move the line cursor, `⇧↑`/`⇧↓` extend the line range, mouse drag in the gutter selects lines, and `c` (or the inline `+` button on the cursor line) with nothing selected comments on the cursor line (GIT-2). Word-level emphasis is visual only; comments anchor to whole lines.
 
 Help popup (TERN-14):
 - Pressing `h` (alias `?`) opens a help popup centered over the block in the host view `layer` region.

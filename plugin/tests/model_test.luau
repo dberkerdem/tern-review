@@ -331,6 +331,94 @@ do
 	eq(model.count_other_scope_threads(threads, "commits", "abcd"), 2, "shared file and other commits are not combined-only")
 end
 
+do
+	local rows: { any } = {
+		{ kind = "file" },
+		{ kind = "hunk", text = "@@ -8,4 +12,4 @@", ctx = "fn example()" },
+		{ kind = "line", lk = "context", old = 8, new = 12, text = "start" },
+		{ kind = "line", lk = "del", old = 9, text = "before" },
+		{ kind = "line", lk = "add", new = 13, text = "after" },
+		{ kind = "line", lk = "context", old = 10, new = 14, text = "cursor" },
+		{ kind = "line", lk = "context", old = 11, new = 15, text = "  end" },
+		{ kind = "file" },
+	}
+	local cursor = model.chunk_unified(rows, 2, 7, 6, 6)
+	eq(#cursor, 4, "cursor splits the hunk in two")
+	eq(cursor[1].kind, "hunk", "preserve hunk header")
+	eq(cursor[1].row_idx, 2, "header index in original rows")
+	eq(cursor[2].kind, "diff", "native diff above cursor")
+	local above = cursor[2].hunks[1]
+	eq(above.oldStart, 8, "old origin above cursor")
+	eq(above.newStart, 12, "new origin above cursor")
+	eq(table.concat(above.lines, "|"), " start|-before|+after", "native diff prefixes")
+	eq(cursor[3].kind, "line", "cursor is clickable")
+	eq(cursor[3].row_idx, 6, "cursor index in original rows")
+	eq(cursor[4].kind, "diff", "native diff below cursor")
+	local below = cursor[4].hunks[1]
+	eq(below.oldStart, 11, "old origin below cursor")
+	eq(below.newStart, 15, "new origin below cursor")
+	eq(table.concat(below.lines), "   end", "context retains indentation")
+
+	local range = model.chunk_unified(rows, 2, 7, 4, 6)
+	eq(#range, 6, "range splits only the selected lines")
+	for i = 4, 6 do
+		eq(range[i - 1].kind, "line", "selected line stays clickable")
+		eq(range[i - 1].row_idx, i, "selected row index")
+	end
+	eq(table.concat(range[2].hunks[1].lines), " start", "range starts after context")
+	eq(range[6].hunks[1].newStart, 15, "range ends before last context")
+
+	local whole = model.chunk_unified(rows, 2, 7, 9, 9)
+	eq(#whole, 2, "unfocused hunk uses one native diff")
+	eq(whole[1].kind, "hunk", "unfocused header")
+	eq(whole[2].kind, "diff", "unfocused native body")
+	eq(#whole[2].hunks, 1, "replacement does not break contiguous numbering")
+	eq(table.concat(whole[2].hunks[1].lines, "|"), " start|-before|+after| cursor|   end", "whole hunk in order")
+	eq(#model.chunk_unified(rows, 2, 1, 0, 0), 0, "empty file has no segments")
+
+	local inline = model.chunk_unified(rows, 2, 7, 6, 6, function(r)
+		return r.old == 9 or r.new == 14
+	end)
+	eq(table.concat(inline[2].hunks[1].lines, "|"), " start|-before", "old-side card follows deletion")
+	eq(inline[3].kind, "row", "card after native row")
+	eq(inline[3].row_idx, 4, "deletion anchor")
+	eq(inline[4].hunks[1].lines[1], "+after", "addition after old-side card")
+	eq(inline[5].kind, "line", "active row before composer")
+	eq(inline[6].kind, "row", "composer after active row")
+	eq(inline[6].row_idx, 6, "composer anchor")
+	eq(inline[7].hunks[1].oldStart, 11, "context after composer")
+
+	table.insert(rows, 5, { kind = "thread" })
+	table.insert(rows, 6, { kind = "pending" })
+	local cards = model.chunk_unified(rows, 2, 9, 0, 0)
+	eq(#cards, 5, "adjacent cards do not introduce empty diffs")
+	eq(table.concat(cards[2].hunks[1].lines, "|"), " start|-before", "thread immediately follows anchor")
+	eq(cards[3].kind, "row", "thread slot")
+	eq(cards[3].row_idx, 5, "thread index")
+	eq(cards[4].kind, "row", "pending slot")
+	eq(cards[4].row_idx, 6, "pending index")
+	eq(cards[5].hunks[1].oldStart, 10, "old origin after leading addition")
+	eq(cards[5].hunks[1].newStart, 13, "new origin after cards")
+	eq(table.concat(cards[5].hunks[1].lines, "|"), "+after| cursor|   end", "remaining rows after cards")
+end
+
+do
+	local parts = model.chunk_unified({
+		{ kind = "line", lk = "add", new = 2, text = "" },
+		{ kind = "line", lk = "add", new = 7, text = "+literal" },
+		{ kind = "hunk" },
+		{ kind = "line", lk = "del", old = 18, text = "-literal" },
+	}, 1, 4, 0, 0)
+	eq(#parts[1].hunks, 2, "jump starts a new native sub-hunk")
+	eq(parts[1].hunks[1].oldStart, 1, "addition-only old origin")
+	eq(parts[1].hunks[1].lines[1], "+", "blank addition retained")
+	eq(parts[1].hunks[2].newStart, 7, "jump resets line numbering")
+	eq(parts[1].hunks[2].lines[1], "++literal", "leading plus retained")
+	eq(parts[2].kind, "hunk", "next header breaks native diff")
+	eq(parts[3].hunks[1].newStart, 1, "deletion-only new origin")
+	eq(parts[3].hunks[1].lines[1], "--literal", "leading minus retained")
+end
+
 eq(model.short_location({ kind = "review" }), "review", "review location")
 eq(model.short_location({ kind = "file", path = "src/main.rs" }), "main.rs (file)", "file location")
 eq(model.short_location({ kind = "lines", path = "parser.rs", line_start = 2 }), "parser.rs:2", "single line location")

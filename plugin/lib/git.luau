@@ -53,6 +53,7 @@ export type State = {
 	full_file: boolean,
 	active_file: string?,
 	wrap: boolean,
+	syntax_diff: boolean,
 	fold_viewed: boolean,
 	since: boolean,
 	commit: number,
@@ -1144,7 +1145,9 @@ local function line_node(s: State, r: Row, i: number, lo: number, hi: number, ro
 	if s.anchor and i >= lo and i <= hi then
 		role ..= " trv-sel"
 	end
-	local spans: { Span } = {
+	local spans: { Span } = if s.syntax_diff then {
+		ui.span(num(r.new or r.old) .. " " .. sign .. "  ", num_tok),
+	} else {
 		ui.span(num(r.old) .. " " .. num(r.new), num_tok),
 		ui.span(" │ ", "dim mono"),
 		ui.span(sign .. " ", num_tok),
@@ -1343,6 +1346,7 @@ local function build_view(s: State): (any, string?, string?)
 		"-",
 		{ id = "toggle_full_file", label = "Full file context", checked = s.full_file, keys = { "w" } },
 		{ id = "toggle_wrap", label = "Word wrap", checked = s.wrap },
+		{ id = "toggle_syntax", label = "Syntax highlight", checked = s.syntax_diff },
 		{ id = "toggle_fold_viewed", label = "Auto-fold viewed files", checked = s.fold_viewed },
 		{ id = "toggle_since", label = "Since last look", checked = s.since },
 		"-",
@@ -1576,17 +1580,18 @@ local function build_view(s: State): (any, string?, string?)
 			lo, hi = math.min(s.anchor :: number, s.cursor), math.max(s.anchor :: number, s.cursor)
 		end
 
-		local rows_by_file: { [number]: { { idx: number, row: Row } } } = {}
-		for i, r in s.rows do
-			if r.kind ~= "file" then
-				rows_by_file[r.file_idx] = rows_by_file[r.file_idx] or {}
-				table.insert(rows_by_file[r.file_idx], { idx = i, row = r })
-			end
-		end
+		local body_end = 0
+		local has_threads = next(by_line) ~= nil
 
 		for fi, f in s.diff :: { any } do
 			if s.single_file and f.path ~= s.active_file then
 				continue
+			end
+			local body_start = body_end + 2
+			if not s.split_mode then
+				while s.rows[body_end + 1] and s.rows[body_end + 1].file_idx == fi do
+					body_end += 1
+				end
 			end
 			local fe = file_by_path[f.path]
 			local file_viewed = fe ~= nil and fe.viewed == true
@@ -1642,11 +1647,9 @@ local function build_view(s: State): (any, string?, string?)
 					table.insert(file_kids, file_composer(file_id, "New file comment", f.path))
 				end
 
-				local pending_rendered = false
 				if not s.split_mode then
-					for _, entry in (rows_by_file[fi] or {}) :: { { idx: number, row: Row } } do
-						local r = entry.row
-						local idx = entry.idx
+					local function render_row(idx: number)
+						local r = s.rows[idx]
 						if r.kind == "hunk" then
 							local hspans: { Span } = { ui.span(r.text or "@@", "accent mono") }
 							if r.ctx then
@@ -1686,25 +1689,62 @@ local function build_view(s: State): (any, string?, string?)
 									table.insert(file_kids, inline_slot("slot-range-bar", range_bar))
 								end
 							end
-							local function attach_line(side: string, n: number?)
-								if not n then
-									return
-								end
-								for _, t in (by_line[f.path .. "\0" .. side .. "\0" .. tostring(n)] or {}) :: { model.Thread } do
-									table.insert(file_kids, file_thread(t, file_id))
-								end
-								if c and c.kind == "new" and c.path == f.path and c.side == side and c.to == n and not pending_rendered then
-									pending_rendered = true
-									table.insert(file_kids, file_composer(
-										file_id,
-										"New comment",
-										model.format_anchor({ kind = "lines", path = c.path, side = c.side, line_start = c.from, line_end = c.to })
-									))
-								end
+						end
+					end
+
+					local pending = if c and c.kind == "new" and c.path == f.path and c.from then c else nil
+					local new_prefix, old_prefix = f.path .. "\0new\0", f.path .. "\0old\0"
+					local function has_inline(r: Row): boolean
+						return (pending ~= nil and (if pending.side == "old" then r.old else r.new) == pending.to)
+							or (has_threads and r.new ~= nil and by_line[new_prefix .. tostring(r.new)] ~= nil)
+							or (has_threads and r.old ~= nil and by_line[old_prefix .. tostring(r.old)] ~= nil)
+					end
+					local function attach_line(prefix: string, side: string, n: number?)
+						if not n then
+							return
+						end
+						local attached = if has_threads then by_line[prefix .. tostring(n)] else nil
+						if attached then
+							for _, t in attached do
+								table.insert(file_kids, file_thread(t, file_id))
 							end
-							attach_line("new", r.new)
-							if r.lk == "del" then
-								attach_line("old", r.old)
+						end
+						if pending and pending.side == side and pending.to == n then
+							table.insert(file_kids, file_composer(
+								file_id,
+								"New comment",
+								model.format_anchor({ kind = "lines", path = pending.path, side = side, line_start = pending.from, line_end = n })
+							))
+						end
+					end
+					local function render_inline(r: Row)
+						attach_line(new_prefix, "new", r.new)
+						attach_line(old_prefix, "old", r.old)
+					end
+
+					if s.syntax_diff then
+						local inline = if has_threads or pending then has_inline else nil
+						for si, seg in model.chunk_unified(s.rows, body_start, body_end, lo, hi, inline) do
+							if seg.kind == "diff" then
+								table.insert(file_kids, ui.node("diff", {
+									key = string.format("f%du%d", fi, si),
+									hunks = seg.hunks,
+									path = f.path,
+									mode = "unified",
+									wrap = s.wrap,
+								}))
+							elseif seg.kind == "row" then
+								render_inline(s.rows[seg.row_idx])
+							else
+								render_row(seg.row_idx)
+							end
+						end
+					else
+						for idx = body_start, body_end do
+							render_row(idx)
+							local r = s.rows[idx]
+							if r.kind == "line" then
+								render_inline(r)
 							end
 						end
 					end
@@ -1726,7 +1766,6 @@ local function build_view(s: State): (any, string?, string?)
 						end
 					end
 					if c and c.kind == "new" and c.path == f.path and c.from ~= nil then
-						pending_rendered = true
 						table.insert(file_kids, file_composer(
 							file_id,
 							"New comment",
@@ -1960,6 +1999,7 @@ local function event(s: State, ev: any, cx: BlockCx)
 		or name == "mode_unified"
 		or name == "mode_split"
 		or name == "toggle_wrap"
+		or name == "toggle_syntax"
 		or name == "toggle_fold_viewed"
 		or name == "toggle_since"
 		or name == "collapse_all"
@@ -2013,6 +2053,8 @@ local function event(s: State, ev: any, cx: BlockCx)
 		s.split_mode = true
 	elseif name == "toggle_wrap" then
 		s.wrap = not s.wrap
+	elseif name == "toggle_syntax" then
+		s.syntax_diff = not s.syntax_diff
 	elseif name == "toggle_fold_viewed" then
 		s.fold_viewed = not s.fold_viewed
 	elseif name == "toggle_since" then
@@ -2227,6 +2269,7 @@ function M.define()
 				full_file = if sv and type(sv.full_file) == "boolean" then sv.full_file else false,
 				active_file = if sv and type(sv.active_file) == "string" then sv.active_file else nil,
 				wrap = if sv and type(sv.wrap) == "boolean" then sv.wrap else false,
+				syntax_diff = if sv and type(sv.syntax_diff) == "boolean" then sv.syntax_diff else true,
 				fold_viewed = if sv and type(sv.fold_viewed) == "boolean" then sv.fold_viewed else true,
 				since = if sv and type(sv.since) == "boolean" then sv.since else false,
 				commit = if sv and type(sv.commit) == "number" and sv.commit >= 1 then sv.commit else 1,
@@ -2302,6 +2345,7 @@ function M.define()
 				full_file = s.full_file,
 				active_file = s.active_file,
 				wrap = s.wrap,
+				syntax_diff = s.syntax_diff,
 				fold_viewed = s.fold_viewed,
 				since = s.since,
 				commit = s.commit,

@@ -83,7 +83,7 @@ MUST = first usable version of that target. SHOULD = later.
 | GIT-2 | Line-level diff: a line cursor (`j`/`k` or arrows) where `c` comments on the cursor line with nothing selected, `⇧↑`/`⇧↓` extend the range line by line, and mouse drag in the gutter selects lines on the old or new side. | MUST |
 | GIT-3 | Mark one file or all files viewed in the current scope. A mark clears when that file's diff changes. | MUST |
 | GIT-4 | New commits on the branch appear in the list; combined-diff threads re-anchor against the updated branch diff, and rewritten commits (rebase) keep their per-commit threads and viewed marks when their patch is the same. Works in linked worktrees. | MUST |
-| GIT-5 | Unified view. | MUST |
+| GIT-5 | Unified diffs use Tern's native Tree-Sitter syntax highlighting and word-level emphasis by default in both Hunk and Full file views. Turn off **Syntax highlight** in **Diff Options** to make every line clickable. | MUST |
 | GIT-6 | Side-by-side view, with threads inline. | MUST |
 | GIT-7 | Since last look shows only the changes after the reviewer's last look, or the full branch diff if there is none. | MUST |
 | GIT-8 | A 5,000-line diff opens and scrolls without visible lag. | MUST |
@@ -114,7 +114,7 @@ MUST = first usable version of that target. SHOULD = later.
 | TERN-17 | Collapse or expand the selected thread (`x`) or all threads (`X`); resolved threads start collapsed, and highlights stay visible while collapsed. | MUST |
 | TERN-18 | Highlight colors by severity (blocking red, question amber, nit gray) and a separate color for resolved threads (green). Agent threads are underlined, the reviewer's are highlighted. Every mark also has a text badge, so color is never the only signal. Colors can be changed in the config. | MUST |
 | TERN-19 | Each thread card has buttons for Resolve/Reopen, Ask and Collapse/Expand, doing the same as their keys. | MUST |
-| TERN-20 | Use Tern's native controls, bundled Material file/folder icons (`mi-*`) in the file tree and headers, and `font = "sans"` for chrome, with monospace for code, SHAs, counts, and keys across both Light and Dark themes. Show one primary action (`Send round (N)` or `Approve`), a `Diff Options` / `View` menu (including review comments, Approve, and Close), segmented scope and filter tabs, a clickable `+` comment affordance on the focused diff cursor line, and a bottom `dock` for live agent delivery status, key hints, and confirmation strips (when approving with unviewed files remaining or closing without approval). Unified diffs use native primary-ink typography with word-level emphasis on paired modified lines; split diffs keep threads inline between chunks. | MUST |
+| TERN-20 | Use Tern's native controls, bundled Material file/folder icons (`mi-*`) in the file tree and headers, and `font = "sans"` for chrome, with monospace for code, SHAs, counts, and keys across both Light and Dark themes. Show one primary action (`Send round (N)` or `Approve`), a `Diff Options` / `View` menu (including review comments, Approve, and Close), segmented scope and filter tabs, a clickable `+` comment affordance on the focused diff cursor line, and a bottom `dock` for live agent delivery status, key hints, and confirmation strips (when approving with unviewed files remaining or closing without approval). Keep threads inline between diff chunks in both Unified and Split modes. In Unified mode, split chunks around the cursor line or selected range. | MUST |
 
 ### 4.6 CLI
 

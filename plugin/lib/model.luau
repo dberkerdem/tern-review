@@ -349,6 +349,60 @@ function M.chunk_hunks(hunks: { any }, thread_lines: { [string]: { Thread } }, p
 	return chunks
 end
 
+function M.chunk_unified(
+	rows: { any },
+	start_idx: number,
+	end_idx: number,
+	lo: number,
+	hi: number,
+	has_inline: ((any) -> boolean)?
+): { any }
+	local segments: { any } = {}
+	local hunks: { DiffHunk }? = nil
+	local part: DiffHunk? = nil
+	local old: number?, new: number? = nil, nil
+	for i = start_idx, end_idx do
+		local r = rows[i]
+		if r.kind ~= "line" or (i >= lo and i <= hi) then
+			local kind = if r.kind == "hunk" then "hunk" elseif r.kind == "line" then "line" else "row"
+			table.insert(segments, { kind = kind, row_idx = i })
+			hunks = nil
+		else
+			if not hunks then
+				hunks = {}
+				table.insert(segments, { kind = "diff", hunks = hunks })
+				part = nil
+			end
+			if not part or (r.old and old and r.old ~= old) or (r.new and new and r.new ~= new) then
+				local hunk: DiffHunk = { oldStart = 1, newStart = 1, lines = {} }
+				table.insert(hunks :: { DiffHunk }, hunk)
+				part = hunk
+				old, new = nil, nil
+			end
+			local current = part :: DiffHunk
+			if r.old then
+				if not old then
+					current.oldStart = r.old
+				end
+				old = r.old + 1
+			end
+			if r.new then
+				if not new then
+					current.newStart = r.new
+				end
+				new = r.new + 1
+			end
+			local prefix = if r.lk == "add" then "+" elseif r.lk == "del" then "-" else " "
+			table.insert(current.lines, prefix .. r.text)
+		end
+		if r.kind == "line" and has_inline and has_inline(r) then
+			table.insert(segments, { kind = "row", row_idx = i })
+			hunks = nil
+		end
+	end
+	return segments
+end
+
 function M.thread_matches_scope(t: Thread, scope: string, sha: string?): boolean
 	local a = t.anchor
 	if scope == "combined" then
