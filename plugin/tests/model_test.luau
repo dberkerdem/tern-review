@@ -601,6 +601,7 @@ do
 	eq(ended("done", 4, 1), "done|agent finished: 3 of 4 threads answered|true", "skipped a thread")
 	eq(ended("closed", 4, 4), "error|agent was closed: 0 of 4 threads answered|true", "closed early")
 	eq(ended("interrupted", 2, 1), "idle|agent stopped: 1 of 2 threads answered|true", "stopped by the user")
+	eq(ended("left", 2, 1), "idle|agent left this window: 1 of 2 threads answered|false", "still running elsewhere")
 	eq(ended("failed", nil, nil), "error|agent failed|true", "threads unreadable")
 	eq(ended("done", 0, 0), "done|agent finished|false", "nothing was waiting")
 end

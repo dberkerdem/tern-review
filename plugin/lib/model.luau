@@ -1027,6 +1027,7 @@ local FINISH = {
 	exited = { status = "error", text = "agent exited" },
 	closed = { status = "error", text = "agent was closed" },
 	interrupted = { status = "idle", text = "agent stopped" },
+	left = { status = "idle", text = "agent left this window" },
 }
 
 -- The end of a round: the block's status, what to say, and whether to offer a
@@ -1037,7 +1038,8 @@ function M.round_end(finish: string?, total: number?, left: number?): (string, s
 	end
 	local f = FINISH[finish or "done"] or FINISH.done
 	if total and total > 0 and left then
-		return f.status, string.format("%s: %d of %d threads answered", f.text, total - left, total), true
+		-- An agent that left still works on the round: asking again would double it.
+		return f.status, string.format("%s: %d of %d threads answered", f.text, total - left, total), finish ~= "left"
 	end
 	return f.status, f.text, f.status == "error"
 end

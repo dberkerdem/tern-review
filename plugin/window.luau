@@ -159,6 +159,12 @@ tern.on("agent_finished", function(ev, cx)
 	end_rounds(cx, ev.pane, ev.result)
 end)
 
+-- Fires after agent_finished when the agent ended with its pane. Alone, the
+-- agent runs on but its pane left this window, which hears no more of it.
+tern.on("pane_closed", function(ev, cx)
+	end_rounds(cx, ev.pane, "left")
+end)
+
 tern.on("agent_state", function(ev, cx)
 	if ev.new ~= "waiting_input" and ev.new ~= "working" then
 		return
