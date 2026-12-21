@@ -46,7 +46,20 @@ type ThreadOpts = {
 }
 type DockOpts = {
 	counts: Counts, filter: model.Filter, scope_label: string?, ask: { status: string, msg: string? }?,
-	mode: "git" | "doc", read_only: boolean,
+	mode: "git" | "doc", read_only: boolean, confirm: Node?,
+}
+export type EmptyOpts = {
+	icon: string?, title: string, text: string?, action_label: string?, action_id: string?,
+	variant: ("center" | "inline")?, frame: boolean?, key: string?, tone: string?,
+}
+export type ConfirmOpts = {
+	title: string, text: string?, confirm_label: string, confirm_action: string,
+	cancel_action: string?, tone: string?, key: string?,
+}
+export type FileHeaderOpts = {
+	path: string, old_path: string?, status: string?, additions: number?, deletions: number?,
+	thread_count: number?, viewed: boolean, folded: boolean?, foldable: boolean?,
+	read_only: boolean, icon: string?, key: string?,
 }
 
 function M.keyed(node: Node, key: string, extra: { [string]: any }?): Node
@@ -266,12 +279,26 @@ function M.thread_card(t: model.Thread, opts: ThreadOpts): Node
 			end
 			table.insert(children, ui.text({ ui.span(anchor, "muted") }))
 		end
-		for _, m in t.messages do
-			local by = if m.author == "agent" then (t.source or "Agent") else "You"
-			local labels = { ui.text({ ui.span(by, "strong") }) }
-			if m.outcome then table.insert(labels, ui.badge(m.outcome, OUTCOME_TONES[m.outcome] or "neutral")) end
-			if m.draft then table.insert(labels, ui.badge("Draft", "accent")) end
-			table.insert(children, ui.node("col", { key = m.id, gap = "xs" }, { toolbar(labels), ui.md(m.body, { run = false }) }))
+		if #t.messages == 1 then
+			local m = t.messages[1]
+			if m.outcome then
+				table.insert(children, ui.node("col", { key = m.id, gap = "xs" }, {
+					toolbar({ ui.badge(m.outcome, OUTCOME_TONES[m.outcome] or "neutral") }),
+					ui.md(m.body, { run = false }),
+				}))
+			else
+				table.insert(children, M.keyed(ui.md(m.body, { run = false }), m.id))
+			end
+		elseif #t.messages > 1 then
+			local msg_nodes: { Node } = {}
+			for _, m in t.messages do
+				local by = if m.author == "agent" then (t.source or "Agent") else "You"
+				local labels = { ui.text({ ui.span(by, "strong") }) }
+				if m.outcome then table.insert(labels, ui.badge(m.outcome, OUTCOME_TONES[m.outcome] or "neutral")) end
+				if m.draft then table.insert(labels, ui.badge("Draft", "accent")) end
+				table.insert(msg_nodes, ui.node("col", { key = m.id, gap = "xs" }, { toolbar(labels), ui.md(m.body, { run = false }) }))
+			end
+			table.insert(children, ui.node("col", { key = "msgs", gap = "sm" }, msg_nodes))
 		end
 		if t.suggestion then
 			table.insert(children, suggestion(t, t.suggestion))
@@ -289,27 +316,193 @@ function M.thread_card(t: model.Thread, opts: ThreadOpts): Node
 		if not opts.read_only then
 			if t.status ~= "resolved" then
 				table.insert(actions, small("Reply", "reply" .. id, { keys = { "enter" } }))
-				if t.status ~= "draft" and not t.waiting then table.insert(actions, small("Ask", "ask" .. id, { keys = { "a" } })) end
 			end
-			table.insert(actions, small("Severity", "severity" .. id, { keys = { "t" } }))
 			local last = t.messages[#t.messages]
 			if last and last.draft then
-				table.insert(actions, small("Edit draft", "edit" .. id, { icon = "pen" }))
-				table.insert(actions, small("Delete draft", "delete" .. id, { icon = "trash", keys = { "d" }, variant = "quiet" }))
+				table.insert(actions, small("Edit", "edit" .. id, { icon = "pen" }))
+				table.insert(actions, small("Delete", "delete" .. id, { icon = "trash", keys = { "d" }, variant = "quiet" }))
 			end
+			table.insert(actions, small("", "severity" .. id, { icon = "sliders", title = "Cycle severity (t)" }))
 		end
-		if t.anchor.path then table.insert(actions, small("Open", "open" .. id, { icon = "open", keys = { "o" } })) end
-		table.insert(actions, small("Copy ref", "copy" .. id, { icon = "copy", keys = { "y" } }))
+		if t.anchor.path then
+			table.insert(actions, small("", "open" .. id, { icon = "open", title = "Open in editor (o)" }))
+		end
+		table.insert(actions, small("", "copy" .. id, { icon = "copy", title = "Copy reference (y)" }))
 		table.insert(children, toolbar(actions))
 	end
+	local menu_items: { any } = {}
+	if not opts.read_only then
+		table.insert(menu_items, { id = "severity" .. id, label = "Cycle severity", icon = "sliders", keys = { "t" } })
+		if t.status == "open" and not t.waiting then
+			table.insert(menu_items, { id = "ask" .. id, label = "Ask agent", icon = "send", keys = { "a" } })
+		end
+	end
+	if t.anchor.path then
+		table.insert(menu_items, { id = "open" .. id, label = "Open in editor", icon = "open", keys = { "o" } })
+	end
+	table.insert(menu_items, { id = "copy" .. id, label = "Copy reference", icon = "copy", keys = { "y" } })
 	return ui.node("card", {
 		key = key, selected = opts.selected, head = head,
 		["end"] = (opts.parent_id or "main") .. "." .. key .. ".tools",
 		tone = if t.severity == "blocking" and t.status ~= "resolved" then "error" elseif t.outdated then "warning" else "neutral",
 		icon = if t.author == "agent" then "sparkle" else "message",
 		role = if t.author == "agent" then "trv-card trv-agent" else "trv-card",
-		actions = { click = "select" .. id },
+		actions = { click = "select" .. id, menu = menu_items },
 	}, children)
+end
+
+function M.viewed_meter(viewed: number, total: number): Node
+	local done = total > 0 and viewed >= total
+	return ui.node("col", { key = "progress", gap = "xs", role = "trv-progress" }, {
+		ui.node("row", { justify = "between", align = "center" }, {
+			ui.text({ ui.span("Files", "muted") }),
+			ui.text({ ui.span(string.format("%d/%d viewed", viewed, total), if done then "success mono" else "muted mono") }),
+		}),
+		ui.node("meter", {
+			key = "viewed-meter",
+			value = if total > 0 then viewed / total else 0,
+			style = "bar",
+			size = "sm",
+			tone = if done then "success" else "accent",
+		}),
+	})
+end
+
+function M.loading_state(text: string): Node
+	return ui.node("shimmer", { key = "state", text = text })
+end
+
+function M.error_state(title: string, err: string, retry_action: string?): Node
+	local retry = retry_action or "refresh"
+	return ui.card(title, {
+		ui.code(err),
+		ui.node("row", { justify = "end" }, {
+			small("Retry", retry, { icon = "repeat", variant = "default" }),
+		}),
+	}, { key = "state", icon = "warn", tone = "error" })
+end
+
+function M.empty_state(opts: EmptyOpts): Node
+	local kids: { Node } = {}
+	if opts.action_label and opts.action_id then
+		local inline = opts.variant == "inline"
+		table.insert(kids, ui.button(opts.action_label, {
+			variant = if inline then "quiet" else "default",
+			size = if inline then "sm" else "md",
+			actions = { click = opts.action_id },
+		}))
+	end
+	return ui.node("empty", {
+		key = opts.key or "state",
+		icon = opts.icon,
+		title = opts.title,
+		text = opts.text,
+		variant = opts.variant or "center",
+		frame = opts.frame,
+		tone = opts.tone,
+	}, kids)
+end
+
+function M.ready_banner(action_id: string): Node
+	return ui.node("empty", {
+		key = "ready",
+		variant = "inline",
+		frame = true,
+		icon = "check",
+		tone = "success",
+		title = "All files reviewed",
+		text = "No open or blocking threads remain.",
+	}, {
+		small("Approve", action_id, { icon = "check", variant = "primary" }),
+	})
+end
+
+function M.confirm_strip(opts: ConfirmOpts): Node
+	local children: { Node } = {}
+	if opts.text and opts.text ~= "" then
+		table.insert(children, ui.text({ ui.span(opts.text, "muted") }))
+	end
+	table.insert(children, ui.node("row", { justify = "end", align = "center", gap = "sm" }, {
+		small("Cancel", opts.cancel_action or "cancel_confirm", { keys = { "esc" }, variant = "quiet" }),
+		small(opts.confirm_label, opts.confirm_action, {
+			keys = { "enter" },
+			variant = if opts.tone == "error" then "danger" else "primary",
+		}),
+	}))
+	return ui.card(opts.title, children, {
+		key = opts.key or "confirm",
+		tone = opts.tone or "warning",
+		icon = "warn",
+	})
+end
+
+local function file_status_badge(status: string): Node
+	if status == "added" or status == "A" then
+		return ui.badge("A", "success")
+	elseif status == "deleted" or status == "D" then
+		return ui.badge("D", "error")
+	elseif status == "renamed" or status == "R" then
+		return ui.badge("R", "info")
+	end
+	return ui.badge("M", "warning")
+end
+
+function M.file_header(opts: FileHeaderOpts): Node
+	local left: { Node } = {}
+	if opts.foldable then
+		local folded = opts.folded == true
+		table.insert(left, small("", "fold_file=" .. opts.path, {
+			icon = if folded then "chev-r" else "chev",
+			title = if folded then "Expand file" else "Fold file",
+		}))
+	end
+	if opts.status then
+		table.insert(left, file_status_badge(opts.status))
+	elseif opts.icon then
+		table.insert(left, ui.node("icon", { name = opts.icon, tone = "muted" }))
+	end
+	local label = if opts.old_path and opts.old_path ~= opts.path then (opts.old_path .. " → " .. opts.path) else opts.path
+	table.insert(left, ui.text({ ui.span(label, "mono strong") }))
+	if opts.additions and opts.additions > 0 then
+		table.insert(left, ui.text({ ui.span("+" .. tostring(opts.additions), "success mono") }))
+	end
+	if opts.deletions and opts.deletions > 0 then
+		table.insert(left, ui.text({ ui.span("-" .. tostring(opts.deletions), "error mono") }))
+	end
+	if opts.thread_count and opts.thread_count > 0 then
+		table.insert(left, ui.badge(tostring(opts.thread_count), "accent"))
+	end
+
+	local right: { Node } = {}
+	if not opts.read_only then
+		table.insert(right, small("", "file_comment=" .. opts.path, {
+			icon = "message",
+			title = "Comment on file (C)",
+		}))
+	end
+	table.insert(right, small("", "open_file=" .. opts.path, {
+		icon = "open",
+		title = "Open in editor (o)",
+	}))
+	if not opts.read_only then
+		table.insert(right, small("Viewed", "toggle_viewed=" .. opts.path, {
+			icon = "check",
+			on = opts.viewed,
+		}))
+	elseif opts.viewed then
+		table.insert(right, ui.badge("Viewed", "success"))
+	end
+
+	return ui.node("row", {
+		key = opts.key or "h",
+		role = "trv-file-head",
+		justify = "between",
+		align = "center",
+		gap = "sm",
+	}, {
+		ui.node("row", { gap = "sm", align = "center" }, left),
+		ui.node("row", { gap = "xs", align = "center" }, right),
+	})
 end
 
 function M.status_dock(opts: DockOpts): Node
@@ -338,7 +531,12 @@ function M.status_dock(opts: DockOpts): Node
 	local move = if opts.mode == "git" then "j/k move" else "j/k thread"
 	local legend = move .. (if opts.read_only then " · ? help" else " · c comment · v viewed · s send · ? help")
 	table.insert(segs, ui.node("seg", { key = "keys", side = "right", priority = -1, text = legend }))
-	return ui.col({ ui.node("status", { key = "dock-status" }, segs) })
+	local nodes: { Node } = {}
+	if opts.confirm then
+		table.insert(nodes, opts.confirm)
+	end
+	table.insert(nodes, ui.node("status", { key = "dock-status" }, segs))
+	return ui.col(nodes)
 end
 
 function M.help_layer(mode: "git" | "doc"): Node

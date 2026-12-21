@@ -47,6 +47,7 @@ export type State = {
 	open_dirs: { [string]: boolean },
 	help: boolean,
 	compose: Compose?,
+	confirm: string?,
 	ask: { status: string, msg: string? }?,
 	last_ask_thread: string?,
 	waiting_agent: boolean,
@@ -193,6 +194,9 @@ load = function(s: State)
 		s.err = nil
 		s.data = out
 		s.rv = out.review.id
+		if out.review.state ~= "active" then
+			s.confirm = nil
+		end
 		shared.watch(s.cx.pane, out.review.id, out.cursor)
 		if out.documents and not s.compose then
 			for _, d in out.documents do
@@ -605,6 +609,16 @@ local function key(s: State, k: Key, cx: BlockCx): boolean?
 		end
 		return false
 	end
+	if s.confirm then
+		if k.name == "escape" then
+			s.confirm = nil
+			return true
+		elseif k.name == "enter" and s.confirm == "approve" and s.rv and not read_only(s) then
+			s.confirm = nil
+			write(s, { "review", "close", s.rv, "--state", "approved" })
+			return true
+		end
+	end
 	local ro = read_only(s)
 	local ch = k.text or k.name
 	if ch == "j" or k.name == "down" then
@@ -626,6 +640,9 @@ local function key(s: State, k: Key, cx: BlockCx): boolean?
 		s.open = {}
 	elseif ch == "f" then
 		verb(s, "filter")
+	elseif ch == "b" and s.data and s.data.documents and #s.data.documents > 1 then
+		s.sidebar = not s.sidebar
+		sync_notes(s)
 	elseif ch == "h" or ch == "?" then
 		s.help = true
 	elseif ch == "y" then
@@ -708,41 +725,18 @@ local function new_composer(c: Compose): Node
 	})
 end
 
-local function file_header(d: any, thread_count: number, ro: boolean): Node
-	local left: { Node } = {
-		ui.node("icon", { name = if d.media then "file-image" else "markdown", tone = "muted" }),
-		ui.text({ ui.span(d.path, "mono strong") }),
-	}
-	if thread_count > 0 then
-		table.insert(left, ui.badge(tostring(thread_count), "neutral"))
-	end
-	local right: { Node } = {}
-	if not ro then
-		table.insert(right, ui.button("Comment", {
-			icon = "message", size = "sm", variant = "quiet", actions = { click = "file_comment=" .. d.path },
-		}))
-	end
-	table.insert(right, ui.button("Open", {
-		icon = "open", size = "sm", variant = "quiet", actions = { click = "open_file=" .. d.path },
-	}))
-	if not ro then
-		table.insert(right, ui.button("Viewed", {
-			icon = "check", size = "sm", variant = "quiet", on = d.viewed == true, actions = { click = "toggle_viewed=" .. d.path },
-		}))
-	elseif d.viewed then
-		table.insert(right, ui.badge("Viewed", "success"))
-	end
-	return ui.node("row", {
-		key = "h", role = "trv-file-head", justify = "between", align = "center", gap = "sm", wrap = true,
-	}, {
-		ui.node("row", { gap = "xs", align = "center" }, left),
-		ui.node("row", { gap = "xs", align = "center" }, right),
-	})
-end
-
 local function view(s: State, _cx: BlockCx): BlockView
 	if s.gone then
-		return { main = ui.col({ ui.card("Review not found", { ui.text("This review was removed. Press any key to close.") }, { tone = "warning" }) }) }
+		return {
+			main = ui.col({
+				ui_kit.empty_state({
+					icon = "inbox",
+					title = "Review not found",
+					text = "This review was removed. Press any key to close.",
+					variant = "center",
+				}),
+			}),
+		}
 	end
 	if not s.data then
 		if s.new_path then
@@ -761,7 +755,10 @@ local function view(s: State, _cx: BlockCx): BlockView
 			end
 			return { main = ui.col(kids) }
 		end
-		return { main = ui.col({ if s.err then ui.text({ ui.span(s.err :: string, "error") }) else ui.progress(nil, "Loading review") }) }
+		if s.err then
+			return { main = ui.col({ ui_kit.error_state("Could not load review", s.err, "refresh") }) }
+		end
+		return { main = ui.col({ ui_kit.loading_state("Loading review…") }) }
 	end
 
 	local r = s.data.review
@@ -824,8 +821,10 @@ local function view(s: State, _cx: BlockCx): BlockView
 	local by_block: { [string]: { model.Thread } } = {}
 	local by_file: { [string]: { model.Thread } } = {}
 	local doc_counts: { [string]: number } = {}
+	local visible_count = 0
 	for _, t in ord do
 		if model.visible(t, s.filter) then
+			visible_count += 1
 			local a = t.anchor
 			if a.path then
 				doc_counts[a.path] = (doc_counts[a.path] or 0) + 1
@@ -854,6 +853,20 @@ local function view(s: State, _cx: BlockCx): BlockView
 	end
 
 	local body_nodes: { Node } = {}
+	if not ro and r.counts.files_total > 0 and r.counts.files_viewed >= r.counts.files_total and r.counts.open == 0 and r.counts.blocking == 0 and r.counts.drafts == 0 then
+		table.insert(body_nodes, ui_kit.ready_banner("approve"))
+	end
+	if s.filter ~= "all" and visible_count == 0 then
+		table.insert(body_nodes, ui_kit.empty_state({
+			variant = "inline",
+			frame = true,
+			icon = "funnel",
+			title = "No matching threads",
+			text = "Filter: " .. model.FILTER_LABELS[s.filter],
+			action_label = "Show all",
+			action_id = "filter_all",
+		}))
+	end
 	if #top > 0 then
 		table.insert(body_nodes, ui.node("col", { key = "top", gap = "sm" }, top))
 	end
@@ -861,7 +874,17 @@ local function view(s: State, _cx: BlockCx): BlockView
 	local c = s.compose
 	for i, d in docs do
 		local doc_prefix = doc_node_prefix(s, i)
-		local kids: { Node } = { file_header(d, doc_counts[d.path] or 0, ro) }
+		local kids: { Node } = {
+			ui_kit.file_header({
+				path = d.path,
+				icon = if d.media then "file-image" else "markdown",
+				thread_count = doc_counts[d.path] or 0,
+				viewed = d.viewed == true,
+				foldable = false,
+				read_only = ro,
+				key = "fh-" .. tostring(i),
+			}),
+		}
 		if d.media then
 			table.insert(kids, ui.node("media", { key = "media", path = r.root .. "/" .. d.path }))
 		end
@@ -900,7 +923,7 @@ local function view(s: State, _cx: BlockCx): BlockView
 	local doc_body = ui.node("col", { key = "body", gap = "md", role = "trv-doc-body" }, body_nodes)
 	local main_nodes: { Node } = { header, toolbar }
 	if s.err then
-		table.insert(main_nodes, ui_kit.keyed(ui.text({ ui.span(s.err :: string, "error") }), "err"))
+		table.insert(main_nodes, ui_kit.error_state("Could not load review", s.err, "refresh"))
 	end
 	if has_sidebar(s) then
 		local entries: { model.FileEntry } = {}
@@ -910,6 +933,7 @@ local function view(s: State, _cx: BlockCx): BlockView
 		local folders = model.build_file_tree(entries, threads(s), s.filter)
 		ensure_open_dirs(folders, s.open_dirs)
 		local doc_sidebar = ui.node("col", { key = "side", gap = "xs" }, {
+			ui_kit.viewed_meter(r.counts.files_viewed, r.counts.files_total),
 			ui_kit.file_tree(folders, {
 				active_path = current_path(s),
 				open_dirs = s.open_dirs,
@@ -924,6 +948,24 @@ local function view(s: State, _cx: BlockCx): BlockView
 		table.insert(main_nodes, doc_body)
 	end
 
+	local confirm_node: Node? = nil
+	if s.confirm == "approve" and not ro then
+		local unviewed = math.max(0, r.counts.files_total - r.counts.files_viewed)
+		confirm_node = ui_kit.confirm_strip({
+			title = "Approve with unviewed files?",
+			text = string.format(
+				"%d of %d %s not marked viewed yet.",
+				unviewed,
+				r.counts.files_total,
+				if r.counts.files_total == 1 then "file is" else "files are"
+			),
+			confirm_label = "Approve",
+			confirm_action = "confirm_approve",
+			cancel_action = "cancel_confirm",
+			tone = "warning",
+		})
+	end
+
 	return {
 		main = ui.col(main_nodes),
 		dock = ui_kit.status_dock({
@@ -932,6 +974,7 @@ local function view(s: State, _cx: BlockCx): BlockView
 			ask = s.ask,
 			mode = "doc",
 			read_only = ro,
+			confirm = confirm_node,
 		}),
 		layer = if s.help then ui_kit.help_layer("doc") else nil,
 	}
@@ -981,6 +1024,13 @@ local function event(s: State, ev: UiEvent, cx: BlockCx)
 			s.sidebar = not s.sidebar
 			sync_notes(s)
 			return
+		elseif name == "filter_all" then
+			s.filter = "all"
+			sync_notes(s)
+			return
+		elseif name == "cancel_confirm" then
+			s.confirm = nil
+			return
 		elseif name == "collapse_all" then
 			s.all_collapsed = true
 			s.open = {}
@@ -1014,6 +1064,15 @@ local function event(s: State, ev: UiEvent, cx: BlockCx)
 		elseif name == "retry_ask" then
 			ask(s, s.last_ask_thread)
 		elseif name == "approve" and s.rv then
+			local counts = s.data and s.data.review.counts
+			if counts and counts.files_total > counts.files_viewed then
+				s.confirm = "approve"
+			else
+				s.confirm = nil
+				write(s, { "review", "close", s.rv, "--state", "approved" })
+			end
+		elseif name == "confirm_approve" and s.rv then
+			s.confirm = nil
 			write(s, { "review", "close", s.rv, "--state", "approved" })
 		elseif name == "mark_all_viewed" then
 			M.viewed(s, true)
@@ -1066,6 +1125,7 @@ function M.define()
 				open_dirs = {},
 				help = false,
 				compose = nil,
+				confirm = nil,
 				ask = nil,
 				last_ask_thread = nil,
 				waiting_agent = false,
@@ -1174,7 +1234,7 @@ function M.define()
 				elseif string.sub(target, 1, 1) == "h" or string.sub(target, 1, 1) == "d" then
 					local di = tonumber(string.sub(target, 2))
 					if di then
-						id = doc_node_prefix(s, di) .. ".h"
+						id = doc_node_prefix(s, di) .. ".fh-" .. tostring(di)
 					end
 				end
 				cx:frame({ { "reveal", id, "nearest" } })

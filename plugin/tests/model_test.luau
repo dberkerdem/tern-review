@@ -139,6 +139,8 @@ do
 	end
 	eq(has(doc, "[ / ]"), false, "doc has no commit keys")
 	eq(has(git, "[ / ]"), true, "git has commit keys")
+	eq(has(doc, "b"), true, "doc has sidebar toggle key")
+	eq(has(git, "b"), true, "git has sidebar toggle key")
 	eq(has(doc, "h / ?"), true, "help key listed")
 end
 
@@ -270,6 +272,85 @@ eq(model.format_anchor({ kind = "file" }), "whole file", "file label")
 eq(model.format_anchor({ kind = "review" }), "review", "review label")
 eq(model.format_anchor({ kind = "text", quote = " leading\n \t words " }), "leading words", "quote preview collapses whitespace")
 eq(model.format_anchor({ kind = "text", quote = ("é"):rep(61) }), ("é"):rep(60) .. "…", "quote preview clips on a UTF-8 boundary")
+
+-- Word diff and hunk line pairing.
+do
+	local function segs_str(segs: { model.WordSegment }): string
+		local parts = {}
+		for _, s in segs do
+			table.insert(parts, (if s.changed then "[" .. s.text .. "]" else s.text))
+		end
+		return table.concat(parts, "|")
+	end
+
+	local a, b = model.word_diff("local count = 10", "local count = 20")
+	eq(segs_str(a), "local count = |[1]|0", "word_diff prefix+mid+suffix old")
+	eq(segs_str(b), "local count = |[2]|0", "word_diff prefix+mid+suffix new")
+
+	local id1, id2 = model.word_diff("same line", "same line")
+	eq(#id1, 1, "identical old single segment")
+	eq(id1[1].changed, false, "identical old unchanged")
+	eq(#id2, 1, "identical new single segment")
+	eq(id2[1].changed, false, "identical new unchanged")
+
+	local d1, d2 = model.word_diff("alpha", "zzzzz")
+	eq(#d1, 1, "completely different old single segment")
+	eq(d1[1].changed, false, "completely different old not noisy")
+	eq(#d2, 1, "completely different new single segment")
+	eq(d2[1].changed, false, "completely different new not noisy")
+
+	local e1, e2 = model.word_diff("", "added")
+	eq(#e1, 1, "empty old single segment")
+	eq(e1[1].changed, false, "empty old unchanged")
+	eq(#e2, 1, "non-empty new single segment when old empty")
+	eq(e2[1].changed, false, "non-empty new unchanged when old empty")
+
+	local p1, p2 = model.word_diff("foo", "foobar")
+	eq(segs_str(p1), "foo", "prefix-only old drops empty mid")
+	eq(segs_str(p2), "foo|[bar]", "prefix-only new highlights suffix addition")
+
+	-- UTF-8 multi-byte boundaries: arrows (3-byte E2 86 92 vs E2 86 90) and emoji (4-byte F0 9F 98 80 vs F0 9F 98 81).
+	local u1, u2 = model.word_diff("a → b", "a ← b")
+	eq(segs_str(u1), "a |[→]| b", "UTF-8 3-byte arrow not sliced mid-char old")
+	eq(segs_str(u2), "a |[←]| b", "UTF-8 3-byte arrow not sliced mid-char new")
+	eq(utf8.len(u1[2].text), 1, "old changed arrow is valid UTF-8")
+	eq(utf8.len(u2[2].text), 1, "new changed arrow is valid UTF-8")
+
+	local em1, em2 = model.word_diff("hi 😀!", "hi 😁!")
+	eq(segs_str(em1), "hi |[😀]|!", "UTF-8 4-byte emoji not sliced mid-char old")
+	eq(segs_str(em2), "hi |[😁]|!", "UTF-8 4-byte emoji not sliced mid-char new")
+	eq(utf8.len(em1[2].text), 1, "old changed emoji is valid UTF-8")
+	eq(utf8.len(em2[2].text), 1, "new changed emoji is valid UTF-8")
+
+	-- Shared trailing continuation byte (é = C3 A9 vs © = C2 A9) must not slice suffix mid-char.
+	local s1, s2 = model.word_diff("xé", "x©")
+	eq(segs_str(s1), "x|[é]", "UTF-8 suffix does not split C3 A9")
+	eq(segs_str(s2), "x|[©]", "UTF-8 suffix does not split C2 A9")
+
+	-- pair_hunk_lines: equal del/add run pairs; unequal skips; pure add/del skips.
+	local paired = model.pair_hunk_lines({
+		{ kind = "context", text = "top" },
+		{ kind = "del", text = "let x = 1;" },
+		{ kind = "del", text = "let y = 2;" },
+		{ kind = "add", text = "let x = 10;" },
+		{ kind = "add", text = "let y = 20;" },
+		{ kind = "context", text = "mid" },
+		{ kind = "del", text = "unequal 1" },
+		{ kind = "add", text = "unequal a" },
+		{ kind = "add", text = "unequal b" },
+		{ kind = "context", text = "end" },
+		{ kind = "add", text = "pure add" },
+	})
+	eq(paired[1], nil, "context not paired")
+	eq(segs_str(paired[2]), "let x = 1;", "paired del 1")
+	eq(segs_str(paired[4]), "let x = 1|[0]|;", "paired add 1")
+	eq(segs_str(paired[3]), "let y = 2;", "paired del 2")
+	eq(segs_str(paired[5]), "let y = 2|[0]|;", "paired add 2")
+	eq(paired[7], nil, "unequal run del skipped")
+	eq(paired[8], nil, "unequal run add 1 skipped")
+	eq(paired[9], nil, "unequal run add 2 skipped")
+	eq(paired[11], nil, "pure add skipped")
+end
 
 if failures > 0 then
 	error(string.format("%d failure(s)", failures))

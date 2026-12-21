@@ -70,6 +70,8 @@ export type DiffChunk =
 	{ kind: "diff", hunks: { DiffHunk } }
 	| { kind: "threads", side: string, line: number, threads: { Thread } }
 
+export type WordSegment = { text: string, changed: boolean }
+
 M.FILTERS = { "all", "agent", "open", "blocking" } :: { Filter }
 
 M.FILTER_LABELS = {
@@ -192,6 +194,93 @@ function M.build_file_tree(files: { FileEntry }, threads: { Thread }, filter: Fi
 	end
 	finish_tree(roots)
 	return roots
+end
+
+local function is_utf8_cont(b: number?): boolean
+	return b ~= nil and b >= 128 and b <= 191
+end
+
+local function slice_segments(line: string, prefix: number, suffix: number): { WordSegment }
+	if prefix + suffix >= #line then
+		return { { text = line, changed = false } }
+	end
+	local segs: { WordSegment } = {}
+	if prefix > 0 then
+		table.insert(segs, { text = string.sub(line, 1, prefix), changed = false })
+	end
+	table.insert(segs, { text = string.sub(line, prefix + 1, #line - suffix), changed = true })
+	if suffix > 0 then
+		table.insert(segs, { text = string.sub(line, #line - suffix + 1), changed = false })
+	end
+	return segs
+end
+
+function M.word_diff(old_line: string, new_line: string): ({ WordSegment }, { WordSegment })
+	if old_line == new_line or old_line == "" or new_line == "" then
+		return { { text = old_line, changed = false } }, { { text = new_line, changed = false } }
+	end
+	local old_len, new_len = #old_line, #new_line
+	local min_len = if old_len < new_len then old_len else new_len
+
+	local prefix = 0
+	while prefix < min_len and string.byte(old_line, prefix + 1) == string.byte(new_line, prefix + 1) do
+		prefix += 1
+	end
+	while prefix > 0 and (
+		(prefix < old_len and is_utf8_cont(string.byte(old_line, prefix + 1)))
+		or (prefix < new_len and is_utf8_cont(string.byte(new_line, prefix + 1)))
+	) do
+		prefix -= 1
+	end
+
+	local max_suffix = min_len - prefix
+	local suffix = 0
+	while suffix < max_suffix and string.byte(old_line, old_len - suffix) == string.byte(new_line, new_len - suffix) do
+		suffix += 1
+	end
+	while suffix > 0 and (
+		is_utf8_cont(string.byte(old_line, old_len - suffix + 1))
+		or is_utf8_cont(string.byte(new_line, new_len - suffix + 1))
+	) do
+		suffix -= 1
+	end
+
+	if prefix == 0 and suffix == 0 then
+		return { { text = old_line, changed = false } }, { { text = new_line, changed = false } }
+	end
+	return slice_segments(old_line, prefix, suffix), slice_segments(new_line, prefix, suffix)
+end
+
+local MAX_PAIR_RUN = 20
+
+function M.pair_hunk_lines(lines: { any }): { [number]: { WordSegment } }
+	local out: { [number]: { WordSegment } } = {}
+	local n = #lines
+	local i = 1
+	while i <= n do
+		if lines[i].kind == "del" then
+			local del_start = i
+			while i <= n and lines[i].kind == "del" do
+				i += 1
+			end
+			local del_len = i - del_start
+			local add_start = i
+			while i <= n and lines[i].kind == "add" do
+				i += 1
+			end
+			local add_len = i - add_start
+			if add_len == del_len and del_len <= MAX_PAIR_RUN then
+				for k = 0, del_len - 1 do
+					local old_segs, new_segs = M.word_diff(lines[del_start + k].text, lines[add_start + k].text)
+					out[del_start + k] = old_segs
+					out[add_start + k] = new_segs
+				end
+			end
+		else
+			i += 1
+		end
+	end
+	return out
 end
 
 function M.file_diff_stats(diff_file: any): (number, number)
@@ -490,6 +579,7 @@ M.KEYS = {
 	{ keys = "f", group = "Filter", doc = "Filter: all, agent, open, blocking", git = "Filter: all, agent, open, blocking" },
 	{ keys = "v / V", group = "Review", doc = "Mark file / all files viewed", git = "Mark file / commit viewed" },
 	{ keys = "s", group = "Review", doc = "Send round", git = "Send round" },
+	{ keys = "b", group = "Review", doc = "Toggle file sidebar", git = "Toggle file sidebar" },
 	{ keys = "h / ?", group = "Review", doc = "Toggle this help", git = "Toggle this help" },
 } :: { KeyRow }
 

@@ -23,6 +23,7 @@ type Row = {
 	lk: string?, -- "context" | "add" | "del"
 	old: number?,
 	new: number?,
+	segs: { model.WordSegment }?,
 }
 
 type Compose = {
@@ -43,7 +44,7 @@ export type State = {
 	rv: string?,
 	data: any?,
 	scope: Scope,
-	sidebar: boolean,
+	sidebar_override: boolean?,
 	split_sizes: { number },
 	split_mode: boolean,
 	wrap: boolean,
@@ -62,6 +63,7 @@ export type State = {
 	all_collapsed: boolean,
 	filter: model.Filter,
 	help: boolean,
+	confirm: string?,
 	compose: Compose?,
 	ask: { status: string, msg: string? }?,
 	gone: boolean,
@@ -105,6 +107,13 @@ end
 
 local function read_only(s: State): boolean
 	return s.data ~= nil and s.data.review.state ~= "active"
+end
+
+local function sidebar_visible(s: State): boolean
+	if s.sidebar_override ~= nil then
+		return s.sidebar_override
+	end
+	return s.cx.cols >= 72
 end
 
 local function positions(s: State): { [string]: number }
@@ -193,7 +202,9 @@ local function build_rows(s: State)
 				text = string.format("@@ -%d,%d +%d,%d @@", h.old_start, h.old_lines, h.new_start, h.new_lines),
 				ctx = if h.header and h.header ~= "" then h.header else nil,
 			})
-			for li, l in (h.lines or {}) :: { any } do
+			local hlines: { any } = h.lines or {}
+			local paired = model.pair_hunk_lines(hlines)
+			for li, l in hlines do
 				table.insert(rows, {
 					key = string.format("f%dh%dl%d", fi, hi, li),
 					kind = "line",
@@ -203,6 +214,7 @@ local function build_rows(s: State)
 					old = if l.old ~= tern.json.null then l.old else nil,
 					new = if l.new ~= tern.json.null then l.new else nil,
 					text = l.text,
+					segs = paired[li],
 				})
 			end
 		end
@@ -695,6 +707,16 @@ local function key(s: State, k: Key, cx: BlockCx): boolean?
 		end
 		return false
 	end
+	if s.confirm then
+		if k.name == "escape" then
+			s.confirm = nil
+			return true
+		elseif k.name == "enter" and s.confirm == "approve" and s.rv and not read_only(s) then
+			s.confirm = nil
+			write(s, { "review", "close", s.rv :: string, "--state", "approved" })
+			return true
+		end
+	end
 	local ch = k.text or k.name
 	local ro = read_only(s)
 	if (ch == "j" or k.name == "down") and not k.shift then
@@ -736,6 +758,8 @@ local function key(s: State, k: Key, cx: BlockCx): boolean?
 		s.open = {}
 	elseif ch == "f" then
 		verb(s, "filter")
+	elseif ch == "b" then
+		s.sidebar_override = not sidebar_visible(s)
 	elseif ch == "h" or ch == "?" then
 		s.help = true
 	elseif ch == "y" then
@@ -786,23 +810,12 @@ end
 -- ---------- view ----------
 
 local function num(n: number?): string
-	return if n then string.format("%5d", n) else "     "
-end
-
-local function status_badge(status: string?): Node
-	if status == "added" then
-		return ui.badge("A", "success")
-	elseif status == "deleted" then
-		return ui.badge("D", "error")
-	elseif status == "renamed" then
-		return ui.badge("R", "info")
-	end
-	return ui.badge("M", "warning")
+	return if n then string.format("%4d", n) else "    "
 end
 
 local function line_node(s: State, r: Row, i: number, lo: number, hi: number): Node
 	local sign = if r.lk == "add" then "+" elseif r.lk == "del" then "-" else " "
-	local token = if r.lk == "add" then "ins" elseif r.lk == "del" then "error" else nil
+	local num_tok = if r.lk == "add" then "success mono" elseif r.lk == "del" then "error mono" else "dim mono"
 	local role = "trv-line"
 	if r.lk == "add" then
 		role ..= " trv-add"
@@ -818,8 +831,19 @@ local function line_node(s: State, r: Row, i: number, lo: number, hi: number): N
 	if s.anchor and i >= lo and i <= hi then
 		role ..= " trv-sel"
 	end
-	local spans = { ui.span(num(r.old) .. " " .. num(r.new) .. " " .. sign .. " ", "muted mono") }
-	table.insert(spans, if token then ui.span(r.text or "", token) else ui.span(r.text or ""))
+	local spans: { Span } = {
+		ui.span(num(r.old) .. " " .. num(r.new), num_tok),
+		ui.span(" │ ", "dim mono"),
+		ui.span(sign .. " ", num_tok),
+	}
+	if r.segs then
+		local ch_tok = if r.lk == "add" then "strong success" else "strong error"
+		for _, seg in r.segs do
+			table.insert(spans, if seg.changed then ui.span(seg.text, ch_tok) else ui.span(seg.text))
+		end
+	else
+		table.insert(spans, ui.span(r.text or ""))
+	end
 	return ui_kit.keyed(ui.text(spans), r.key, { role = role, actions = { click = "line=" .. tostring(i) } })
 end
 
@@ -868,12 +892,23 @@ end
 local function build_view(s: State): (any, string?, string?)
 	if s.gone then
 		return {
-			main = ui.col({ ui.card("Review not found", { ui.text("This review was removed. Press any key to close.") }, { tone = "warning" }) }),
+			main = ui.col({
+				ui_kit.empty_state({
+					icon = "inbox",
+					title = "Review not found",
+					text = "This review was removed. Press any key to close.",
+					variant = "center",
+				}),
+			}),
 		}, nil, nil
 	end
 	if not s.data then
 		return {
-			main = ui.col({ if s.err then ui.text({ ui.span(s.err :: string, "error") }) else ui.progress(nil, "Loading review") }),
+			main = ui.col({
+				if s.err
+					then ui_kit.error_state("Could not load review", s.err :: string, "refresh")
+					else ui_kit.loading_state("Loading review…"),
+			}),
 		}, nil, nil
 	end
 
@@ -913,6 +948,7 @@ local function build_view(s: State): (any, string?, string?)
 	end
 
 	local scope_threads: { model.Thread } = {}
+	local visible_scope_threads = 0
 	local filter_counts = { all = 0, open = 0, agent = 0, blocking = 0 }
 	local by_review: { model.Thread } = {}
 	local by_file: { [string]: { model.Thread } } = {}
@@ -937,6 +973,7 @@ local function build_view(s: State): (any, string?, string?)
 				filter_counts.blocking += 1
 			end
 			if model.visible(t, s.filter) then
+				visible_scope_threads += 1
 				local a = t.anchor
 				if a.kind == "review" then
 					table.insert(by_review, t)
@@ -990,13 +1027,14 @@ local function build_view(s: State): (any, string?, string?)
 		} :: { any }),
 	})
 
+	local show_sidebar = sidebar_visible(s)
 	local bar_left: { Node } = {
 		ui.button("", {
 			size = "sm",
 			variant = "quiet",
 			icon = "sidebar",
-			on = s.sidebar,
-			title = if s.sidebar then "Hide sidebar" else "Show sidebar",
+			on = show_sidebar,
+			title = if show_sidebar then "Hide sidebar (b)" else "Show sidebar (b)",
 			actions = { click = "toggle_sidebar" },
 		}),
 		ui.node("tabs", {
@@ -1023,7 +1061,7 @@ local function build_view(s: State): (any, string?, string?)
 		ui_kit.filter_tabs(s.filter, filter_counts),
 	})
 
-	local diff_parent_id = if s.sidebar then "main.split.diff" else "main.diff"
+	local diff_parent_id = if show_sidebar then "main.split.diff" else "main.diff"
 	local diff_kids: { Node } = {}
 	local shown_threads: { [string]: boolean } = {}
 	local c = s.compose
@@ -1059,6 +1097,58 @@ local function build_view(s: State): (any, string?, string?)
 		})
 	end
 
+	-- Compact commit bar when in Commits scope with sidebar hidden
+	if s.scope == "commits" and not show_sidebar and #commits > 0 then
+		local cm = commits[s.commit]
+		if cm then
+			table.insert(diff_kids, ui.node("row", {
+				key = "commit-bar",
+				justify = "between",
+				align = "center",
+				gap = "sm",
+			}, {
+				ui.button("◀", {
+					size = "sm",
+					variant = "quiet",
+					title = "Previous commit ([)",
+					disabled = if s.commit <= 1 then "First commit" else nil,
+					actions = { click = "commit_prev" },
+				}),
+				ui.text({
+					ui.span(string.sub(cm.sha, 1, 7), "muted mono"),
+					ui.span(" · " .. tostring(cm.subject or "")),
+					ui.span(string.format(" (%d/%d)", s.commit, #commits), "muted mono"),
+				}),
+				ui.button("▶", {
+					size = "sm",
+					variant = "quiet",
+					title = "Next commit (])",
+					disabled = if s.commit >= #commits then "Last commit" else nil,
+					actions = { click = "commit_next" },
+				}),
+			}))
+		end
+	end
+
+	-- Ready-to-approve banner
+	if not ro and #files > 0 and counts.files_viewed >= counts.files_total and counts.open == 0 and counts.blocking == 0 and counts.drafts == 0 then
+		table.insert(diff_kids, ui_kit.ready_banner("approve"))
+	end
+
+	-- Inline empty-filter notice
+	if s.filter ~= "all" and visible_scope_threads == 0 then
+		table.insert(diff_kids, ui_kit.empty_state({
+			key = "empty-filter",
+			variant = "inline",
+			frame = true,
+			icon = "funnel",
+			title = "No matching threads",
+			text = "Filter: " .. model.FILTER_LABELS[s.filter],
+			action_label = "Show all",
+			action_id = "filter_all",
+		}))
+	end
+
 	-- Review-level threads
 	if #by_review > 0 or (c and c.kind == "new" and c.path == nil) then
 		local rev_id = diff_parent_id .. ".rev"
@@ -1074,11 +1164,27 @@ local function build_view(s: State): (any, string?, string?)
 
 	-- Diff body
 	if s.scope == "commits" and #commits == 0 then
-		table.insert(diff_kids, ui.text({ ui.span("No commits between base and head.", "muted") }))
+		table.insert(diff_kids, ui_kit.empty_state({
+			key = "empty-diff",
+			icon = "diff",
+			title = if s.since then "No changes since last look" else "No changes to review",
+			text = if s.since then "All commits on this branch were already seen." else "This branch has no commits ahead of its base.",
+			action_label = if s.since then "Show all changes" else "Refresh",
+			action_id = if s.since then "toggle_since" else "refresh",
+			variant = "center",
+		}))
 	elseif s.diff == nil then
-		table.insert(diff_kids, ui.progress(nil, "Loading diff"))
+		table.insert(diff_kids, ui_kit.loading_state("Loading diff…"))
 	elseif #(s.diff :: { any }) == 0 then
-		table.insert(diff_kids, ui.text({ ui.span("No file changes to show.", "muted") }))
+		table.insert(diff_kids, ui_kit.empty_state({
+			key = "empty-diff",
+			icon = "diff",
+			title = if s.since then "No changes since last look" else "No changes to review",
+			text = if s.since then "All commits on this branch were already seen." else "This branch has no commits ahead of its base.",
+			action_label = if s.since then "Show all changes" else "Refresh",
+			action_id = if s.since then "toggle_since" else "refresh",
+			variant = "center",
+		}))
 	else
 		local lo, hi = s.cursor, s.cursor
 		if s.anchor then
@@ -1109,62 +1215,21 @@ local function build_view(s: State): (any, string?, string?)
 			end
 			local ft_count = file_thread_counts[f.path] or 0
 			local folded = is_file_folded(s, f.path, file_viewed)
-
-			local head_left: { Node } = {
-				ui.button("", {
-					size = "sm",
-					variant = "quiet",
-					icon = if folded then "chev-r" else "chev",
-					title = if folded then "Expand file" else "Fold file",
-					actions = { click = "fold_file=" .. f.path },
-				}),
-				status_badge(f.status),
-				ui.text({
-					ui.span(
-						if f.old_path and f.old_path ~= f.path then (f.old_path .. " → " .. f.path) else f.path,
-						"mono strong"
-					),
-				}),
-			}
-			if fadd > 0 then
-				table.insert(head_left, ui.text({ ui.span("+" .. tostring(fadd), "success mono") }))
-			end
-			if fdel > 0 then
-				table.insert(head_left, ui.text({ ui.span("-" .. tostring(fdel), "error mono") }))
-			end
-			if ft_count > 0 then
-				table.insert(head_left, ui.badge(tostring(ft_count), "accent"))
-			end
-
-			local head_right: { Node } = {}
-			if not ro then
-				table.insert(head_right, ui.button("Comment", {
-					size = "sm",
-					variant = "quiet",
-					icon = "message",
-					actions = { click = "file_comment=" .. f.path },
-				}))
-			end
-			table.insert(head_right, ui.button("Open", {
-				size = "sm",
-				variant = "quiet",
-				icon = "open",
-				actions = { click = "open_file=" .. f.path },
-			}))
-			if not ro then
-				table.insert(head_right, ui.button("Viewed", {
-					size = "sm",
-					variant = "quiet",
-					icon = "check",
-					on = file_viewed,
-					actions = { click = "toggle_viewed=" .. f.path },
-				}))
-			end
+			local old_path = if f.old_path and f.old_path ~= tern.json.null then f.old_path else nil
 
 			local file_kids: { Node } = {
-				ui.node("row", { key = "h", role = "trv-file-head", justify = "between", align = "center", gap = "sm", wrap = true }, {
-					ui.node("row", { gap = "sm", align = "center", wrap = true }, head_left),
-					ui.node("row", { gap = "xs", align = "center" }, head_right),
+				ui_kit.file_header({
+					path = f.path,
+					old_path = old_path,
+					status = f.status,
+					additions = fadd,
+					deletions = fdel,
+					thread_count = ft_count,
+					viewed = file_viewed,
+					folded = folded,
+					foldable = true,
+					read_only = ro,
+					key = "fh-" .. tostring(fi),
 				}),
 			}
 
@@ -1294,8 +1359,10 @@ local function build_view(s: State): (any, string?, string?)
 
 	local diff_pane = ui.node("col", { key = "diff", gap = "md" }, diff_kids)
 	local body_node: Node
-	if s.sidebar then
-		local side_kids: { Node } = {}
+	if show_sidebar then
+		local side_kids: { Node } = {
+			ui_kit.viewed_meter(counts.files_viewed, counts.files_total),
+		}
 		if s.scope == "commits" and #commits > 0 then
 			local seen_i = 0
 			for i, cm in commits do
@@ -1350,13 +1417,29 @@ local function build_view(s: State): (any, string?, string?)
 
 	local main_kids: { Node } = { header_node, toolbar_node }
 	if s.err then
-		table.insert(main_kids, ui.text({ ui.span(s.err :: string, "error") }))
+		table.insert(main_kids, ui_kit.error_state("Could not load review", s.err :: string, "refresh"))
 	end
 	table.insert(main_kids, body_node)
 
 	local scope_label = if s.scope == "combined"
 		then "All changes"
 		else string.format("Commit %d/%d", s.commit, #commits)
+
+	local confirm_node: Node? = nil
+	if s.confirm == "approve" and not ro then
+		local rem = math.max(0, counts.files_total - counts.files_viewed)
+		if rem > 0 then
+			confirm_node = ui_kit.confirm_strip({
+				title = string.format("Approve with %d unviewed %s?", rem, if rem == 1 then "file" else "files"),
+				confirm_label = "Approve",
+				confirm_action = "confirm_approve",
+				cancel_action = "cancel_confirm",
+				tone = "accent",
+			})
+		else
+			s.confirm = nil
+		end
+	end
 
 	local out = {
 		main = ui.node("col", { gap = "md", h = "100%" }, main_kids),
@@ -1367,6 +1450,7 @@ local function build_view(s: State): (any, string?, string?)
 			ask = s.ask,
 			mode = "git",
 			read_only = ro,
+			confirm = confirm_node,
 		}),
 		layer = if s.help then ui_kit.help_layer("git") else nil,
 	}
@@ -1429,8 +1513,11 @@ local function event(s: State, ev: any, cx: BlockCx)
 		or name == "copy"
 		or name == "help"
 		or name == "filter"
+		or name == "filter_all"
 		or name == "agent_next"
 		or name == "agent_prev"
+		or name == "commit_prev"
+		or name == "commit_next"
 		or name == "line"
 		or name == "open"
 		or name == "open_file"
@@ -1445,6 +1532,7 @@ local function event(s: State, ev: any, cx: BlockCx)
 		or name == "expand_all"
 		or name == "refresh"
 		or name == "clear_range"
+		or name == "cancel_confirm"
 		or (name == "reopen" and value == nil)
 	if ro and not safe then
 		return
@@ -1466,7 +1554,13 @@ local function event(s: State, ev: any, cx: BlockCx)
 			s.cursor = idx
 		end
 	elseif name == "toggle_sidebar" then
-		s.sidebar = not s.sidebar
+		s.sidebar_override = not sidebar_visible(s)
+	elseif name == "commit_prev" then
+		show_commit(s, s.commit - 1)
+	elseif name == "commit_next" then
+		show_commit(s, s.commit + 1)
+	elseif name == "filter_all" then
+		s.filter = "all"
 	elseif name == "mode_unified" then
 		s.split_mode = false
 	elseif name == "mode_split" then
@@ -1512,8 +1606,19 @@ local function event(s: State, ev: any, cx: BlockCx)
 		s.compose = nil
 	elseif name == "retry_ask" then
 		ask(s, nil)
-	elseif name == "approve" and s.rv then
+	elseif name == "approve" and s.rv and s.data then
+		local counts = view_counts(s, active_files(s))
+		if counts.files_viewed < counts.files_total then
+			s.confirm = "approve"
+		else
+			s.confirm = nil
+			write(s, { "review", "close", s.rv :: string, "--state", "approved" })
+		end
+	elseif name == "confirm_approve" and s.rv then
+		s.confirm = nil
 		write(s, { "review", "close", s.rv :: string, "--state", "approved" })
+	elseif name == "cancel_confirm" then
+		s.confirm = nil
 	elseif name == "reopen" and value == nil and ro and s.rv then
 		write(s, { "review", "reopen", s.rv :: string })
 	else
@@ -1618,7 +1723,10 @@ function M.define()
 				rv = nil,
 				data = nil,
 				scope = scope,
-				sidebar = if sv and type(sv.sidebar) == "boolean" then sv.sidebar else true,
+				sidebar_override = if sv and type(sv.sidebar_override) == "boolean"
+					then sv.sidebar_override
+					elseif sv and type(sv.sidebar) == "boolean" then sv.sidebar
+					else nil,
 				split_sizes = split_sizes,
 				split_mode = if sv and type(sv.split_mode) == "boolean" then sv.split_mode else false,
 				wrap = if sv and type(sv.wrap) == "boolean" then sv.wrap else false,
@@ -1637,6 +1745,7 @@ function M.define()
 				all_collapsed = false,
 				filter = "all",
 				help = false,
+				confirm = nil,
 				compose = nil,
 				ask = nil,
 				gone = false,
@@ -1684,7 +1793,7 @@ function M.define()
 		save = function(s: State)
 			return {
 				scope = s.scope,
-				sidebar = s.sidebar,
+				sidebar_override = s.sidebar_override,
 				split_sizes = s.split_sizes,
 				split_mode = s.split_mode,
 				wrap = s.wrap,
