@@ -296,8 +296,8 @@ local function begin_round(rv: string, thread: string?)
 	check_round(rv)
 end
 
--- What the agent working on `rv` did: "waiting_input", "working", or how its
--- turn ended.
+-- What the agent working on `rv` does: "waiting_input", "working",
+-- "stopping", or how its turn ended.
 function M.round_event(rv: string, what: string)
 	local r = rounds[rv]
 	if not r then
@@ -307,6 +307,8 @@ function M.round_event(rv: string, what: string)
 		show_round(rv, "blocked", "agent needs your input", "blocked")
 	elseif what == "working" then
 		show_round(rv, "working", "waiting for the agent", "asked")
+	elseif what == "stopping" then
+		show_round(rv, "working", "stopping the agent", "asked")
 	else
 		r.finish = what
 		check_round(rv)

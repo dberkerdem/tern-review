@@ -134,15 +134,17 @@ end
 -- The agent pane each review's open round went to. Only these panes' events
 -- count; any other agent is not ours. `queued`: the agent was busy with
 -- something else, so its current turn may not be the round's.
-local rounds: { [string]: { pane: number, queued: boolean } } = {}
+type Round = { pane: number, queued: boolean, stopping: boolean }
+local rounds: { [string]: Round } = {}
 
-local function busy(cx: WindowCx, pane: number): boolean
+-- The agent in `pane` while it works or waits for the user.
+local function busy_agent(cx: WindowCx, pane: number): AgentBlock?
 	for _, a in cx.agents:list() do
-		if a.pane == pane then
-			return a.state == "working" or a.state == "waiting_input"
+		if a.pane == pane and (a.state == "working" or a.state == "waiting_input") then
+			return a
 		end
 	end
-	return false
+	return nil
 end
 
 -- Ends every round pane `pane` works on, saying how.
@@ -150,7 +152,8 @@ local function end_rounds(cx: WindowCx, pane: number, what: string)
 	for rv, r in table.clone(rounds) do
 		if r.pane == pane then
 			rounds[rv] = nil
-			send(cx, { op = "round", rv = rv, what = what })
+			local stopped = r.stopping and what ~= "closed" and what ~= "left"
+			send(cx, { op = "round", rv = rv, what = if stopped then "interrupted" else what })
 		end
 	end
 end
@@ -166,11 +169,15 @@ tern.on("pane_closed", function(ev, cx)
 end)
 
 tern.on("agent_state", function(ev, cx)
+	if ev.new == "idle" and not busy_agent(cx, ev.pane) then
+		-- A turn can end without "done" or an error, which is no agent_finished.
+		end_rounds(cx, ev.pane, "done")
+	end
 	if ev.new ~= "waiting_input" and ev.new ~= "working" then
 		return
 	end
 	for rv, r in rounds do
-		if r.pane == ev.pane then
+		if r.pane == ev.pane and not r.stopping then
 			send(cx, { op = "round", rv = rv, what = ev.new })
 		end
 	end
@@ -205,7 +212,7 @@ local function deliver(cx: WindowCx, ask_id: string, answer: any)
 		end
 		target = best and best.pane
 	end
-	local queued = target ~= nil and busy(cx, target)
+	local queued = target ~= nil and busy_agent(cx, target) ~= nil
 	local ok, err = pcall(function()
 		if target then
 			cx.agents:ask(target, prompt)
@@ -223,7 +230,7 @@ local function deliver(cx: WindowCx, ask_id: string, answer: any)
 	end
 	if ok and target then
 		tern.kv.set("agent:" .. answer.review, target)
-		rounds[answer.review] = { pane = target, queued = queued }
+		rounds[answer.review] = { pane = target, queued = queued, stopping = false }
 	end
 	send(cx, { op = "asked", ask = ask_id, ok = ok, agent = if target then "pane " .. tostring(target) else nil })
 	if not ok then
@@ -646,7 +653,62 @@ for _, def in SHARED_CMDS do
 	block_cmd(DOC_KIND, "doc-" .. def.id, def.title, def.keys, def.cmd, def.icon)
 end
 
--- Interrupts only the agent this review's open round went to.
+local function omp_composer(node: TspNode?): string?
+	if not node then
+		return nil
+	end
+	local role = node.p and node.p.role
+	if type(role) == "string" and string.sub(role, 1, 10) == "omp.editor" then
+		return node.id
+	end
+	for _, child in node.c or ({} :: { TspNode }) do
+		local id = omp_composer(child)
+		if id then
+			return id
+		end
+	end
+	return nil
+end
+
+-- omp stops on its composer's "interrupt". Ctrl-C only clears what the user
+-- typed there, and a quick second one quits omp.
+local function interrupt(cx: WindowCx, a: AgentBlock)
+	local tree = cx.session:surface(a.pane, { root = "dock", nodes = 2000 }) :: SurfaceTree?
+	local composer = omp_composer(tree and tree.main)
+	if tree and composer then
+		cx.session:event(a.pane, { ev = "action", sf = tree.surface.id, id = composer, act = "interrupt" })
+	elseif not string.find(a.command or "", "%f[%w]omp%f[%W]") then
+		cx.agents:interrupt(a.pane)
+	end
+end
+
+local STOP_TRIES = 6
+local STOP_EVERY_MS = 1500
+
+-- Tern holds a prompt until its agent can take it, so the first interrupt may
+-- come before the round's turn: repeat until the agent rests.
+local function keep_stopping(cx: WindowCx, rv: string, r: Round, tries: number)
+	if rounds[rv] ~= r then
+		return
+	end
+	local a = busy_agent(cx, r.pane)
+	if not a then
+		end_rounds(cx, r.pane, "interrupted")
+	elseif tries == 0 then
+		r.stopping = false
+		send(cx, { op = "round", rv = rv, what = "working" })
+		cx:toast("error", "The agent did not stop", "Stop it in pane " .. tostring(r.pane))
+	else
+		interrupt(cx, a)
+		tern.timer(STOP_EVERY_MS, function(cx2)
+			if cx2 then
+				keep_stopping(cx2, rv, r, tries - 1)
+			end
+		end)
+	end
+end
+
+-- Stops only the agent this review's open round went to.
 local function stop_agent(cx: WindowCx)
 	local pane = cx.session:focused()
 	if not pane then
@@ -658,14 +720,15 @@ local function stop_agent(cx: WindowCx)
 		end
 		local rv = answer and answer.rv
 		local r = if err or type(rv) ~= "string" then nil else rounds[rv]
-		if not r or not busy(cx2, r.pane) then
+		if not r or not busy_agent(cx2, r.pane) then
 			cx2:toast("info", "No agent is working on this review")
 		elseif r.queued then
-			-- Ctrl-C would stop the other work and leave the queued round.
+			-- This would stop the other work and leave the queued round.
 			cx2:toast("info", "Not stopped: the agent was busy with other work", "Stop it in pane " .. tostring(r.pane))
-		else
-			cx2.agents:interrupt(r.pane)
-			end_rounds(cx2, r.pane, "interrupted")
+		elseif not r.stopping then
+			r.stopping = true
+			send(cx2, { op = "round", rv = rv, what = "stopping" })
+			keep_stopping(cx2, rv, r, STOP_TRIES)
 		end
 	end)
 end
