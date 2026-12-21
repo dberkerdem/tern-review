@@ -20,13 +20,13 @@ Needs Tern, `git`, and (to build from source) a Rust toolchain.
 1. **The `trv` CLI.** Download the archive for your system from the releases page and put `trv` on your `PATH`, or build it:
 
    ```sh
-   cargo install --locked --git https://github.com/OWNER/tern-review trv-cli
+   cargo install --locked --git https://github.com/dberkerdem/tern-review trv-cli
    ```
 
 2. **The Tern plugin.**
 
    ```sh
-   tern plugin install github.com/OWNER/tern-review/plugin
+   tern plugin install github.com/dberkerdem/tern-review/plugin
    ```
 
    The plugin finds `trv` through your login shell's `PATH`. If it cannot, write `{"cli_path": "/full/path/to/trv"}` to `kv.json` in the plugin's data folder (macOS: `~/Library/Application Support/Tern/plugin-data/tern-review/`).
