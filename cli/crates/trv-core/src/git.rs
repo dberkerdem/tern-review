@@ -20,6 +20,16 @@ pub struct CommitInfo {
 
 const BASE_ARGS: [&str; 6] = ["-c", "core.quotePath=false", "-c", "diff.noprefix=false", "-c", "color.ui=false"];
 
+pub(crate) const FULL_CONTEXT: u32 = 999_999;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum DiffScope<'a> {
+    Commit(&'a str),
+    Combined(&'a str, &'a str),
+    Range(&'a str, &'a str),
+    WorkingTree,
+}
+
 impl Git {
     pub fn new(timeout_ms: u64) -> Git {
         Git { timeout: Duration::from_millis(timeout_ms) }
@@ -147,53 +157,82 @@ impl Git {
         Ok(out.stdout_str().trim().to_string())
     }
 
-    /// Diff between two revisions (`from` -> `to`).
-    pub fn range_diff(&self, root: &Path, from: &str, to: &str) -> Result<Vec<FileDiff>> {
-        let out = self.run(
-            root,
-            &["diff", "--no-ext-diff", "--no-color", "-U3", "-M", "--src-prefix=a/", "--dst-prefix=b/", from, to, "--"],
-        )?;
-        Ok(crate::diff::parse(&out))
-    }
-
     /// Combined diff of `merge-base(base, head)..head` (or `empty_tree..head` if no merge-base).
     pub fn combined_diff(&self, root: &Path, base: &str, head: &str) -> Result<Vec<FileDiff>> {
-        let head_sha = self.rev(root, head)?;
-        let base_sha = self.rev(root, base)?;
-        let from = match self.merge_base(root, &base_sha, &head_sha)? {
-            Some(mb) => mb,
-            None => self.empty_tree(root)?,
-        };
-        self.range_diff(root, &from, &head_sha)
+        self.diff(root, DiffScope::Combined(base, head), 3, None)
     }
 
     /// Diff of one commit against its first parent (the empty tree for a root commit).
     pub fn commit_diff(&self, root: &Path, sha: &str) -> Result<Vec<FileDiff>> {
-        let parents = self.run(root, &["rev-list", "--parents", "-n", "1", "--end-of-options", sha])?;
-        let parent = match parents.split_whitespace().nth(1) {
-            Some(p) => p.to_string(),
-            None => self.empty_tree(root)?,
-        };
-        self.range_diff(root, &parent, sha)
+        self.diff(root, DiffScope::Commit(sha), 3, None)
     }
 
-    /// Diff of tracked staged + unstaged changes against `HEAD` (or empty tree
-    /// when `HEAD` is unborn) merged with untracked non-ignored files.
+    /// Staged, unstaged and untracked non-ignored files against HEAD.
     pub fn working_tree_diff(&self, root: &Path) -> Result<Vec<FileDiff>> {
+        self.diff(root, DiffScope::WorkingTree, 3, None)
+    }
+
+    pub(crate) fn diff(&self, root: &Path, scope: DiffScope<'_>, context: u32, file: Option<&FileDiff>) -> Result<Vec<FileDiff>> {
+        let path = file.map(|f| f.path.as_str());
+        let old_path = file.and_then(|f| f.old_path.as_deref());
+        let range = |from: &str, to: Option<&str>| self.range_diff(root, from, to, context, path, old_path);
+        match scope {
+            DiffScope::Range(from, to) => range(from, Some(to)),
+            DiffScope::Combined(base, head) => {
+                let head = self.rev(root, head)?;
+                let base = self.rev(root, base)?;
+                let from = match self.merge_base(root, &base, &head)? {
+                    Some(mb) => mb,
+                    None => self.empty_tree(root)?,
+                };
+                range(&from, Some(&head))
+            }
+            DiffScope::Commit(sha) => {
+                let parents = self.run(root, &["rev-list", "--parents", "-n", "1", "--end-of-options", sha])?;
+                match parents.split_whitespace().nth(1) {
+                    Some(parent) => range(parent, Some(sha)),
+                    None => range(&self.empty_tree(root)?, Some(sha)),
+                }
+            }
+            DiffScope::WorkingTree => {
+                let base = match self.run_opt(root, &["rev-parse", "--verify", "-q", "HEAD^{commit}"])? {
+                    Some(sha) => sha,
+                    None => self.empty_tree(root)?,
+                };
+                let mut files = range(&base, None)?;
+                if path.is_none() || files.is_empty() {
+                    self.add_untracked(root, path, &mut files)?;
+                }
+                Ok(files)
+            }
+        }
+    }
+
+    fn range_diff(
+        &self, root: &Path, from: &str, to: Option<&str>, context: u32, path: Option<&str>, old_path: Option<&str>,
+    ) -> Result<Vec<FileDiff>> {
+        let unified = format!("-U{context}");
+        let mut args = vec![
+            "--literal-pathspecs", "diff", "--no-ext-diff", "--no-color", &unified, "-M", "--src-prefix=a/", "--dst-prefix=b/", from,
+        ];
+        args.extend(to);
+        args.push("--");
+        // Both names must be visible to -M or a rename becomes a deletion or addition.
+        args.extend(old_path);
+        args.extend(path);
+        let mut files = crate::diff::parse(&self.run(root, &args)?);
+        if let Some(path) = path {
+            files.retain(|f| f.path == path);
+        }
+        Ok(files)
+    }
+
+    fn add_untracked(&self, root: &Path, path: Option<&str>, files: &mut Vec<FileDiff>) -> Result<()> {
         const MAX_UNTRACKED_BYTES: u64 = 1024 * 1024;
-
-        let base = match self.run_opt(root, &["rev-parse", "--verify", "-q", "HEAD^{commit}"])?.filter(|s| !s.is_empty()) {
-            Some(_) => "HEAD".to_string(),
-            None => self.empty_tree(root)?,
-        };
-        let out = self.run(
-            root,
-            &["diff", "--no-ext-diff", "--no-color", "-U3", "-M", "--src-prefix=a/", "--dst-prefix=b/", &base, "--"],
-        )?;
-        let mut files = crate::diff::parse(&out);
-
-        let untracked = self.run(root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
-        for rel in untracked.split('\0').filter(|s| !s.is_empty()) {
+        let mut args = vec!["--literal-pathspecs", "ls-files", "--others", "--exclude-standard", "-z", "--"];
+        args.extend(path);
+        let untracked = self.run(root, &args)?;
+        for rel in untracked.split('\0').filter(|s| !s.is_empty() && path.is_none_or(|p| p == *s)) {
             if rel == ".tern-review" || rel.starts_with(".tern-review/") {
                 continue;
             }
@@ -245,7 +284,7 @@ impl Git {
             files.push(FileDiff { path: rel.to_string(), old_path: None, status: FileStatus::Added, hunks });
         }
         files.sort_by(|a, b| a.path.cmp(&b.path));
-        Ok(files)
+        Ok(())
     }
 
     /// Full sha of the commit `prefix` among `known` shas.

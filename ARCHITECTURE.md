@@ -116,6 +116,8 @@ Both blocks use a resizable `split` with a **Files | Threads** sidebar. `b` togg
 
 Code reviews open in Working tree when there are local changes and no commits ahead of the base. The file tree and headers use Tern's bundled Material file/folder icons (`mi-*`). The tree shows `+N/-M`, viewed checks, open and unread thread badges, and a next-unviewed button (`u`). The block saves the sidebar layout in `save()`. With auto-fold enabled, `v` folds the viewed file and advances to the next unviewed file. Viewed files unfold on click or when their diff changes. `z` or Diff Options folds or expands all files. `Open` in a file header opens Tern's editor at the first changed line.
 
+The diff pane defaults to **One file** (GIT-12). Select a file in the tree, use the previous/next pager, or press `J`/`K`. `m` switches to **All files**, stacking the diffs in one scrollable view, and back. Independently, **Full file** (`w`) shows changes inline from the first line to the last and lets reviewers comment on unchanged lines. Both settings work in Unified and Split modes and persist in `save()`.
+
 Unified mode uses one interactive `text` node per diff line with native primary-ink typography styled via Tern theme tokens in `review.css`, word-level emphasis on paired modified lines (`model.word_diff`), and a clickable `+` comment affordance on the single focused cursor line. Split mode uses native `diff` nodes with `mode = "split"`. Chunks end at lines with threads so cards can appear directly below those lines without losing native syntax highlighting. Since last look uses the `last_look..head` range when available; closing the block records the newest commit with `trv review seen`.
 
 Settings (plugin, `tern.kv`):
@@ -132,9 +134,10 @@ One Rust binary, `trv`, with SQLite built in (`rusqlite`, `bundled`), Markdown b
 - Review resolution: `rv_42`, a `.review` pointer file path, or omitted inside a checkout = latest active review whose `root` is this checkout (several active reviews: exit `2` listing them).
 - `--as reviewer|agent` (`TRV_AS`, default `agent`; do not set `TRV_AS` in your shell rc file because agents inherit it). The Tern plugin always passes `--as reviewer`. Reviewer-only verbs exit `77` for agents; the list is in CLI.md section 2.5 (agents never close, delete, resolve, send, edit drafts, or mark viewed).
 - Text through `--body` or `--body-file -`; the plugin always uses stdin.
+- In One file mode (`m`), the plugin passes `--file PATH` to `review show` with the active diff scope (`--combined`, `--working-tree`, or `--sha S`). Only the selected diff loads; the sidebar still gets the full file list. Full file (`w`) adds `--full-file` to both `review show` and line comments via `thread add`. This changes context from `-U3` to `-U999999` without changing viewed fingerprints.
 - Anchors are typed flags:
   - `doc`: `--file F --quote Q [--occurrence K]`, `--file F --range A-B` (half-open UTF-8 byte offsets into the normalized file text, section 4.3: the CLI reads and checks the quote and stores `quote` + occurrence), or `--file F` for a file comment. A quote found more than once without `--occurrence` exits `2` (AGENT-2).
-  - `git`: `--file F --side old|new --lines A[-B] [--sha S | --working-tree]` for a line comment, or `--file F [--sha S]` for a file comment. Omit `--sha` and `--working-tree` for the combined branch diff; pass `--working-tree` for uncommitted changes.
+  - `git`: `--file F --side old|new --lines A[-B] [--sha S | --working-tree] [--full-file]` for a line comment, or `--file F [--sha S]` for a file comment. Omit `--sha` and `--working-tree` for the combined branch diff; pass `--working-tree` for uncommitted changes.
   - No anchor: a comment on the whole review (CORE-9).
 - `thread add` accepts `--key K` (idempotent upsert; same key with different content updates while no replies, else exit `5`) and optional `--source NAME`.
 - `thread list` accepts `--author reviewer|agent`, `--waiting`, `--status`, `--severity`.
@@ -379,6 +382,8 @@ Migrations (NFR-5) run forward by `PRAGMA user_version`: v1 moves to v2, then `v
 | `doc` | `path`, `quote`, `at` (UTF-8 byte offset), `document.hash`, and normalized text at last anchoring in `document.text` | Map the old `at` through a line diff of `document.text` and the new text; pick the occurrence of `quote` nearest to it; found: update `at`, `outdated = 0`; not found: `outdated = 1`, keep the quote. Then store the new text and hash. |
 | Combined / working-tree git diff | `path`, `side`, `line_start`, `line_end`, and the anchored lines as `quote`; `sha` is `NULL` | `diff::find_lines` searches the refreshed `merge-base(base, head)..head` diff and `working_tree_diff` (`git diff HEAD` plus untracked files, served by `review show --working-tree`). A match updates the range across edits and commits and clears `outdated`; no match sets `outdated = 1` and keeps the quote. |
 | Per-commit git diff | The same line fields plus a commit SHA; commits record a `patch_id` | A matching patch ID moves threads and viewed marks to the rewritten commit. Otherwise, refresh searches for the anchored lines in the replacement commit and marks the thread outdated if they are gone. |
+
+For git line anchors, refresh searches the standard `-U3` hunks first. If the quote is missing, it searches the full diff of that file (`-U999999`) before marking the thread outdated.
 
 Text handling: the CLI and the plugin read files the same way (UTF-8, `\r\n` turned into `\n`, BOM dropped) before computing quotes, byte offsets, blocks, and hashes.
 
@@ -703,6 +708,8 @@ Colors come from Tern's highlight API (`cx.session:annotate`): a `tone` per note
 | `J` / `K` | Move | Next / previous file | Next / previous file |
 | `u` | Move | Next unviewed file | Next unviewed file |
 | `b` | View | Toggle Files / Threads sidebar | Same |
+| `w` | View | | Toggle Full file context with changes inline |
+| `m` | View | | Switch between One file (default) and All files (stacked) |
 | `z` | View | | Fold or expand all files |
 | `[` / `]` | Move | | Previous / next commit |
 | ⌃⌥⌘C | Threads | In a file block: open pending card for selection or caret line, creating the review on first save (section 7.3) | Same, from a file block of a reviewed file |
@@ -733,7 +740,7 @@ Navigation rules (TERN-12, TERN-13, TERN-17):
 
 Help popup (TERN-14):
 - Pressing `h` (alias `?`) opens a help popup centered over the block in the host view `layer` region.
-- It is built from the same key table above, grouped **Move** (`j`/`k`, `n`/`N`, `J`/`K`, `u`, `[`/`]`), **View** (`b`, `z` in code reviews), **Threads** (`c`, `C`, `Enter`, `x`/`X`, `d`, `t`, `r`/`R`, `a`, `o`, `y`), **Filter** (`f`), and **Review** (`v`/`V`, `s`, `h`/`?`), plus a line noting that Tern shortcuts (⌘P, ⇧⌘F, ⇧⌘⏎) still work.
+- It is built from the same key table above, grouped **Move** (`j`/`k`, `n`/`N`, `J`/`K`, `u`, `[`/`]`), **View** (`b`, plus `w`, `m`, `z` in code reviews), **Threads** (`c`, `C`, `Enter`, `x`/`X`, `d`, `t`, `r`/`R`, `a`, `o`, `y`), **Filter** (`f`), and **Review** (`v`/`V`, `s`, `h`/`?`), plus a line noting that Tern shortcuts (⌘P, ⇧⌘F, ⇧⌘⏎) still work.
 - It closes on `Esc` or `h`.
 - Other review keys do nothing while the popup is open.
 
@@ -812,6 +819,7 @@ The goal is the full product, MUST and SHOULD; no throwaway spike. The CLI comes
 | GIT-1, GIT-2, GIT-3, GIT-4, GIT-5, GIT-8 | 2.1 (`review-git`), 3.1, 4.3, 7.5, 8, 9, 11 (questions 5, 6) |
 | GIT-6, GIT-7 | 2.1 (`review-git`), CLI.md section 8 (`review seen`, `--since-last-look`) |
 | GIT-9, GIT-10, GIT-11 | 2.1 (`review-git`, `split` + `tree` sidebar, `All changes \| Working tree \| Commits` tabs, auto-fold), 4.2 (schema v3), 4.3 (combined and `working_tree_diff` refresh), CLI.md section 8 |
+| GIT-12 | 2.1 (file pager and layout), 2.2, 4.3, 8.2 (`w`, `m`), CLI.md sections 8 and 10 |
 | TERN-1, TERN-2 | 2.1, 8 |
 | TERN-3, TERN-5 | 7.6 |
 | TERN-4, TERN-6 | 4.1, 7.1 |

@@ -48,12 +48,17 @@ export type State = {
 	sidebar_override: boolean?,
 	split_sizes: { number },
 	split_mode: boolean,
+	single_file: boolean,
+	full_file: boolean,
+	active_file: string?,
 	wrap: boolean,
 	fold_viewed: boolean,
 	since: boolean,
 	commit: number,
 	diff: { any }?,
 	diff_sha: string?,
+	diff_full: boolean,
+	diff_file: string?,
 	rows: { Row },
 	cursor: number,
 	anchor: number?,
@@ -76,7 +81,6 @@ export type State = {
 	scroll: string?,
 	pending_goto: string?,
 	pending_thread: string?,
-	advance_after_viewed: string?,
 }
 
 local function threads(s: State): { model.Thread }
@@ -155,15 +159,38 @@ local function collapsed(s: State, t: model.Thread): boolean
 	return s.all_collapsed or t.status == "resolved"
 end
 
-local function has_path(files: { model.FileEntry }?, path: string?): boolean
+local function file_index(files: { model.FileEntry }?, path: string?): number?
 	if files and path then
-		for _, f in files do
+		for i, f in files do
 			if f.path == path then
-				return true
+				return i
 			end
 		end
 	end
-	return false
+	return nil
+end
+
+local function ensure_active_file(s: State)
+	local files = active_files(s)
+	if file_index(files, s.active_file) then
+		return
+	end
+	s.active_file = if files[1] then files[1].path else nil
+	for _, f in files do
+		if not f.viewed then
+			s.active_file = f.path
+			break
+		end
+	end
+	s.cursor = 0
+	s.anchor = nil
+	s.pending_goto = nil
+	s.pending_thread = nil
+end
+
+local function diff_ready(s: State): boolean
+	return s.diff ~= nil and s.diff_full == s.full_file
+		and (s.diff_file == nil or (s.single_file and s.diff_file == s.active_file))
 end
 
 local function scope_matches(s: State, t: model.Thread): boolean
@@ -171,7 +198,7 @@ local function scope_matches(s: State, t: model.Thread): boolean
 		return true
 	end
 	if s.scope == "working" then
-		return t.anchor.sha == nil and has_path(s.data.working_files, t.anchor.path)
+		return t.anchor.sha == nil and file_index(s.data.working_files, t.anchor.path) ~= nil
 	end
 	return model.thread_matches_scope(t, s.scope, if s.scope == "commits" then cur_sha(s) else nil)
 end
@@ -189,7 +216,7 @@ local function is_file_folded(s: State, path: string, file_viewed: boolean): boo
 	if override ~= nil then
 		return override
 	end
-	if not (s.fold_viewed and file_viewed) then
+	if s.single_file or not (s.fold_viewed and file_viewed) then
 		return false
 	end
 	if s.compose and s.compose.path == path then
@@ -234,6 +261,9 @@ end
 local function build_rows(s: State)
 	local rows: { Row } = {}
 	for fi, f in (s.diff or {}) :: { any } do
+		if s.single_file and f.path ~= s.active_file then
+			continue
+		end
 		table.insert(rows, { key = "f" .. tostring(fi), kind = "file", file_idx = fi, path = f.path, text = f.status })
 		for hi, h in (f.hunks or {}) :: { any } do
 			table.insert(rows, {
@@ -268,7 +298,7 @@ local function build_rows(s: State)
 	if s.cursor == 0 then
 		local vmap = viewed_map(s)
 		for i, r in rows do
-			if r.kind == "line" and not is_file_folded(s, r.path, vmap[r.path] == true) then
+			if r.kind == "line" and r.path == s.active_file and not is_file_folded(s, r.path, vmap[r.path] == true) then
 				s.cursor = i
 				break
 			end
@@ -292,6 +322,7 @@ local function focus_file(s: State, path: string)
 		if r.path == path then
 			if r.kind == "file" and not file_key then
 				file_key = r.key
+				s.cursor = i
 			elseif r.kind == "line" then
 				s.cursor = i
 				s.scroll = file_key or r.key
@@ -304,8 +335,13 @@ local function focus_file(s: State, path: string)
 	end
 end
 
-local function jump_to_file(s: State, path: string)
-	focus_file(s, path)
+local function request_file(s: State, path: string, thread: string?)
+	s.active_file = path
+	s.pending_goto = path
+	s.pending_thread = thread
+	s.sel = thread
+	s.file_folded[path] = false
+	s.anchor = nil
 end
 
 local function find_next_unviewed(s: State, from_path: string?): string?
@@ -314,14 +350,7 @@ local function find_next_unviewed(s: State, from_path: string?): string?
 	if n == 0 then
 		return nil
 	end
-	local cur_path = from_path or (s.rows[s.cursor] and s.rows[s.cursor].path)
-	local cur_idx = 0
-	for i, f in files do
-		if f.path == cur_path then
-			cur_idx = i
-			break
-		end
-	end
+	local cur_idx = file_index(files, from_path or s.active_file) or 0
 	for step = 1, n do
 		local idx = ((cur_idx + step - 1) % n) + 1
 		local f = files[idx]
@@ -330,15 +359,6 @@ local function find_next_unviewed(s: State, from_path: string?): string?
 		end
 	end
 	return nil
-end
-
-local function goto_next_unviewed(s: State)
-	local next_path = find_next_unviewed(s, nil)
-	if next_path then
-		focus_file(s, next_path)
-	else
-		s.cx:toast("info", "All files viewed")
-	end
 end
 
 local function move_cursor_to_thread(s: State, t: model.Thread)
@@ -364,6 +384,22 @@ local function move_cursor_to_thread(s: State, t: model.Thread)
 			s.anchor = nil
 			return
 		end
+	end
+end
+
+local function finish_navigation(s: State)
+	local path = s.pending_goto
+	if not path then
+		return
+	end
+	local t = if s.pending_thread then find(s, s.pending_thread) else nil
+	s.pending_goto = nil
+	s.pending_thread = nil
+	if t then
+		move_cursor_to_thread(s, t)
+		s.scroll = "t-" .. t.id
+	else
+		focus_file(s, path)
 	end
 end
 
@@ -396,6 +432,17 @@ load = function(s: State)
 	if want then
 		table.insert(args, "--sha")
 		table.insert(args, want)
+	end
+	local req_file = if s.single_file then s.active_file else nil
+	local req_full = s.full_file
+	if req_scope ~= "commits" or want then
+		if req_file then
+			table.insert(args, "--file")
+			table.insert(args, req_file)
+		end
+		if req_full then
+			table.insert(args, "--full-file")
+		end
 	end
 	trv.run(args, nil, function(out, err)
 		s.loading = false
@@ -430,61 +477,38 @@ load = function(s: State)
 		end
 		if was_first and s.scope == "combined" and #out.commits == 0 and out.working_files and #out.working_files > 0 then
 			s.scope = "working"
-			s.diff = nil
-			s.diff_sha = nil
-			s.again = true
-		elseif s.scope == "combined" then
+		end
+		ensure_active_file(s)
+		s.diff = nil
+		s.diff_sha = nil
+		s.diff_file = req_file
+		s.diff_full = req_full
+		if req_scope == s.scope then
 			if req_scope == "combined" then
 				s.diff = out.combined_diff or {}
-				s.diff_sha = nil
-			else
-				s.diff = nil
-				s.again = true
-			end
-		elseif s.scope == "working" then
-			if req_scope == "working" then
+			elseif req_scope == "working" then
 				s.diff = out.working_diff or {}
-				s.diff_sha = nil
 			else
-				s.diff = nil
-				s.again = true
-			end
-		else
-			local c = out.commits[s.commit]
-			if c and c.diff then
-				s.diff = c.diff
-				s.diff_sha = c.sha
-			elseif c and s.diff_sha ~= c.sha then
-				s.diff = nil
-				s.again = true
-			else
-				s.diff = {}
-				s.diff_sha = nil
+				local c = out.commits[s.commit]
+				if not c then
+					s.diff = {}
+				elseif c.sha == want then
+					s.diff = c.diff or {}
+					s.diff_sha = c.sha
+				end
 			end
 		end
 		if s.waiting_agent and out.review.counts.waiting == 0 then
 			s.waiting_agent = false
 			s.cx:status("done", { msg = "agent answered " .. out.review.id })
 		end
-		build_rows(s)
-		if s.pending_goto then
-			local target_path = s.pending_goto :: string
-			s.pending_goto = nil
-			jump_to_file(s, target_path)
-		elseif s.pending_thread and s.diff then
-			local pt = find(s, s.pending_thread)
-			s.pending_thread = nil
-			if pt then
-				move_cursor_to_thread(s, pt)
-				s.scroll = "t-" .. pt.id
-			end
-		elseif s.advance_after_viewed then
-			local from_path = s.advance_after_viewed :: string
-			s.advance_after_viewed = nil
-			local next_path = find_next_unviewed(s, from_path)
-			if next_path then
-				focus_file(s, next_path)
-			end
+		if diff_ready(s) then
+			build_rows(s)
+			finish_navigation(s)
+		else
+			s.diff = nil
+			s.rows = {}
+			s.again = true
 		end
 		s.cx:render()
 		if s.again then
@@ -492,6 +516,50 @@ load = function(s: State)
 			load(s)
 		end
 	end)
+end
+
+local function show_diff(s: State)
+	s.cursor = 0
+	s.anchor = nil
+	if diff_ready(s) then
+		build_rows(s)
+		finish_navigation(s)
+	else
+		s.rows = {}
+		s.diff = nil
+		load(s)
+	end
+end
+
+local function jump_to_file(s: State, path: string, thread: string?)
+	local rebuild = not diff_ready(s) or (s.single_file and s.active_file ~= path)
+	request_file(s, path, thread)
+	if rebuild then
+		show_diff(s)
+	else
+		finish_navigation(s)
+	end
+end
+
+local function goto_next_unviewed(s: State)
+	local next_path = find_next_unviewed(s, nil)
+	if next_path then
+		jump_to_file(s, next_path)
+	else
+		s.cx:toast("info", "All files viewed")
+	end
+end
+
+local function set_layout(s: State, single: boolean)
+	if single ~= s.single_file then
+		s.single_file = single
+		show_diff(s)
+	end
+end
+
+local function toggle_full_file(s: State)
+	s.full_file = not s.full_file
+	show_diff(s)
 end
 
 local function set_scope(s: State, scope: Scope, commit_idx: number?)
@@ -503,12 +571,10 @@ local function set_scope(s: State, scope: Scope, commit_idx: number?)
 	if commit_idx then
 		s.commit = commit_idx
 	end
+	ensure_active_file(s)
 	s.diff = nil
 	s.diff_sha = nil
-	s.cursor = 0
-	s.anchor = nil
-	s.rows = {}
-	load(s)
+	show_diff(s)
 end
 
 local function show_commit(s: State, i: number)
@@ -536,15 +602,15 @@ local function select(s: State, id: string?)
 		trv.run({ "thread", "seen", s.rv, t.id }, nil, function() end)
 	end
 	if t then
-		if t.anchor.path then
-			s.file_folded[t.anchor.path] = false
-		end
+		local path = t.anchor.path
 		local switched = false
 		if t.anchor.sha and s.data then
 			if s.scope ~= "commits" or t.anchor.sha ~= cur_sha(s) then
 				for i, c in s.data.commits do
 					if c.sha == t.anchor.sha then
-						s.pending_thread = t.id
+						if path then
+							request_file(s, path, t.id)
+						end
 						set_scope(s, "commits", i)
 						switched = true
 						break
@@ -552,17 +618,19 @@ local function select(s: State, id: string?)
 				end
 			end
 		elseif t.anchor.kind ~= "review" and s.data then
-			local working = has_path(s.data.working_files, t.anchor.path)
-				and (s.scope == "working" or not has_path(s.data.combined_files, t.anchor.path))
+			local working = file_index(s.data.working_files, path)
+				and (s.scope == "working" or not file_index(s.data.combined_files, path))
 			local target: Scope = if working then "working" else "combined"
 			if target ~= s.scope then
-				s.pending_thread = t.id
+				if path then
+					request_file(s, path, t.id)
+				end
 				set_scope(s, target)
 				switched = true
 			end
 		end
-		if not switched then
-			move_cursor_to_thread(s, t)
+		if not switched and path and file_index(active_files(s), path) then
+			jump_to_file(s, path, t.id)
 		end
 	end
 	if id then
@@ -633,6 +701,9 @@ local function save_compose(s: State)
 			table.insert(args, c.side)
 			table.insert(args, "--lines")
 			table.insert(args, tostring(c.from) .. "-" .. tostring(c.to))
+			if s.full_file then
+				table.insert(args, "--full-file")
+			end
 		end
 		if c.severity then
 			table.insert(args, "--severity")
@@ -717,28 +788,23 @@ local function move_cursor(s: State, dir: number, extend: boolean)
 			s.anchor = nil
 		end
 		s.cursor = i
+		s.active_file = s.rows[i].path
 		s.scroll = s.rows[i].key
 	end
 end
 
 local function step_file(s: State, dir: number)
-	local diff: { any } = s.diff or {}
-	if #diff == 0 then
+	local files = active_files(s)
+	if #files == 0 then
 		return
 	end
-	local cur_path = s.rows[s.cursor] and s.rows[s.cursor].path
-	local cur_idx = 0
-	for i, f in diff do
-		if f.path == cur_path then
-			cur_idx = i
-			break
-		end
+	local i = (file_index(files, s.active_file) or 0) + dir
+	if s.single_file then
+		i = (i - 1) % #files + 1
 	end
-	local next_idx = if cur_idx == 0 then (if dir > 0 then 1 else #diff) else cur_idx + dir
-	if next_idx < 1 or next_idx > #diff then
-		return
+	if files[i] then
+		jump_to_file(s, files[i].path)
 	end
-	jump_to_file(s, diff[next_idx].path)
 end
 
 local function step_thread(s: State, dir: number)
@@ -771,7 +837,7 @@ local function viewed(s: State, all: boolean, target_path: string?)
 		write(s, args)
 		return
 	end
-	local path = target_path or (s.rows[s.cursor] and s.rows[s.cursor].path)
+	local path = target_path or s.active_file
 	if not path then
 		return
 	end
@@ -784,9 +850,15 @@ local function viewed(s: State, all: boolean, target_path: string?)
 		table.insert(args, sha)
 	end
 	s.file_folded[path] = nil
-	write(s, args, nil, if not on and s.fold_viewed
-		then function()
-			s.advance_after_viewed = path
+	write(s, args, nil, if not on and (s.single_file or s.fold_viewed)
+		then function(out)
+			if not out or (s.single_file and s.active_file ~= path) then
+				return
+			end
+			local next_path = find_next_unviewed(s, path)
+			if next_path and next_path ~= path then
+				request_file(s, next_path)
+			end
 		end
 		else nil)
 end
@@ -820,7 +892,7 @@ local function verb(s: State, name: string, id: string?)
 		s.open[t.id] = collapsed(s, t)
 	elseif name == "open" and s.data then
 		local r = s.rows[s.cursor]
-		local path = (t and t.anchor.path) or (r and r.path)
+		local path = (t and t.anchor.path) or (r and r.path) or s.active_file
 		local line = (t and t.anchor.line_start) or (r and (r.new or r.old)) or 1
 		if path then
 			act.open_place(s.cx, s.data.review.root .. "/" .. path, line)
@@ -930,6 +1002,10 @@ local function key(s: State, k: Key, cx: BlockCx): boolean?
 	elseif ch == "X" then
 		s.all_collapsed = not s.all_collapsed
 		s.open = {}
+	elseif ch == "w" then
+		toggle_full_file(s)
+	elseif ch == "m" then
+		set_layout(s, not s.single_file)
 	elseif ch == "z" and not k.alt and not k.shift then
 		fold_files(s, nil)
 	elseif ch == "f" then
@@ -1199,9 +1275,13 @@ local function build_view(s: State): (any, string?, string?)
 	end)
 
 	local menu_items: { any } = {
+		{ id = "layout_single", label = "One file", radio = "layout", checked = s.single_file },
+		{ id = "layout_all", label = "All files", radio = "layout", checked = not s.single_file },
+		"-",
 		{ id = "mode_unified", label = "Unified diff", radio = "diff_mode", checked = not s.split_mode },
 		{ id = "mode_split", label = "Side-by-side diff", radio = "diff_mode", checked = s.split_mode },
 		"-",
+		{ id = "toggle_full_file", label = "Full file context", checked = s.full_file, keys = { "w" } },
 		{ id = "toggle_wrap", label = "Word wrap", checked = s.wrap },
 		{ id = "toggle_fold_viewed", label = "Auto-fold viewed files", checked = s.fold_viewed },
 		{ id = "toggle_since", label = "Since last look", checked = s.since },
@@ -1445,6 +1525,9 @@ local function build_view(s: State): (any, string?, string?)
 		end
 
 		for fi, f in s.diff :: { any } do
+			if s.single_file and f.path ~= s.active_file then
+				continue
+			end
 			local fe = file_by_path[f.path]
 			local file_viewed = fe ~= nil and fe.viewed == true
 			local fadd, fdel = 0, 0
@@ -1469,6 +1552,8 @@ local function build_view(s: State): (any, string?, string?)
 				viewed = file_viewed,
 				folded = folded,
 				foldable = true,
+				full_file = s.full_file,
+				pager = if s.single_file then { index = file_index(files, f.path) or 1, total = #files } else nil,
 				read_only = ro,
 				key = header_key,
 			})
@@ -1598,6 +1683,9 @@ local function build_view(s: State): (any, string?, string?)
 	local unmatched_id = diff_parent_id .. ".unmatched"
 	for _, t in scope_threads do
 		local path = t.anchor.path
+		if s.single_file and path and path ~= s.active_file then
+			continue
+		end
 		if not shown_threads[t.id] and not (path and folded_paths[path]) and model.visible(t, s.filter) then
 			table.insert(unmatched_kids, make_thread(t, unmatched_id))
 		end
@@ -1653,9 +1741,8 @@ local function build_view(s: State): (any, string?, string?)
 
 			local folders = model.build_file_tree(files, scope_threads, s.filter)
 			ensure_open_dirs(s, folders)
-			local active_path = s.rows[s.cursor] and s.rows[s.cursor].path
 			table.insert(side_kids, ui_kit.file_tree(folders, {
-				active_path = active_path,
+				active_path = s.active_file,
 				open_dirs = s.open_dirs,
 				key = "files",
 				parent_id = "main.split.side",
@@ -1796,6 +1883,12 @@ local function event(s: State, ev: any, cx: BlockCx)
 		or name == "agent_next"
 		or name == "agent_prev"
 		or name == "next_unviewed"
+		or name == "prev_file"
+		or name == "next_file"
+		or name == "goto"
+		or name == "layout_single"
+		or name == "layout_all"
+		or name == "toggle_full_file"
 		or name == "commit_prev"
 		or name == "commit_next"
 		or name == "line"
@@ -1835,7 +1928,16 @@ local function event(s: State, ev: any, cx: BlockCx)
 				s.anchor = nil
 			end
 			s.cursor = idx
+			s.active_file = s.rows[idx].path
 		end
+	elseif name == "goto" and value then
+		jump_to_file(s, value)
+	elseif name == "prev_file" or name == "next_file" then
+		step_file(s, if name == "prev_file" then -1 else 1)
+	elseif name == "layout_single" or name == "layout_all" then
+		set_layout(s, name == "layout_single")
+	elseif name == "toggle_full_file" then
+		toggle_full_file(s)
 	elseif name == "toggle_sidebar" then
 		s.sidebar_override = not sidebar_visible(s)
 	elseif name == "commit_prev" then
@@ -1952,6 +2054,7 @@ apply_selection = function(s: State, ranges: { any }?)
 	if first and last then
 		s.anchor = first
 		s.cursor = last
+		s.active_file = s.rows[last].path
 	end
 	local path, side, from, to = selected_lines(s)
 	if path then
@@ -2004,7 +2107,7 @@ function M.goto_file(s: State, file: string)
 	end
 	if tag == "w" then
 		if s.scope ~= "working" then
-			s.pending_goto = path
+			request_file(s, path)
 			set_scope(s, "working")
 			return
 		end
@@ -2015,12 +2118,12 @@ function M.goto_file(s: State, file: string)
 		end
 		if n == 0 then
 			if s.scope ~= "combined" then
-				s.pending_goto = path
+				request_file(s, path)
 				set_scope(s, "combined")
 				return
 			end
 		elseif s.scope ~= "commits" or n ~= s.commit then
-			s.pending_goto = path
+			request_file(s, path)
 			set_scope(s, "commits", n)
 			return
 		end
@@ -2059,12 +2162,17 @@ function M.define()
 					else nil,
 				split_sizes = split_sizes,
 				split_mode = if sv and type(sv.split_mode) == "boolean" then sv.split_mode else false,
+				single_file = if sv and type(sv.single_file) == "boolean" then sv.single_file else true,
+				full_file = if sv and type(sv.full_file) == "boolean" then sv.full_file else false,
+				active_file = if sv and type(sv.active_file) == "string" then sv.active_file else nil,
 				wrap = if sv and type(sv.wrap) == "boolean" then sv.wrap else false,
 				fold_viewed = if sv and type(sv.fold_viewed) == "boolean" then sv.fold_viewed else true,
 				since = if sv and type(sv.since) == "boolean" then sv.since else false,
 				commit = if sv and type(sv.commit) == "number" and sv.commit >= 1 then sv.commit else 1,
 				diff = nil,
 				diff_sha = nil,
+				diff_full = false,
+				diff_file = nil,
 				rows = {},
 				cursor = 0,
 				anchor = nil,
@@ -2087,7 +2195,6 @@ function M.define()
 				scroll = nil,
 				pending_goto = nil,
 				pending_thread = nil,
-				advance_after_viewed = nil,
 			}
 			shared.register(cx.pane, s, {
 				changed = function(st: State, line: any)
@@ -2129,6 +2236,9 @@ function M.define()
 				sidebar_override = s.sidebar_override,
 				split_sizes = s.split_sizes,
 				split_mode = s.split_mode,
+				single_file = s.single_file,
+				full_file = s.full_file,
+				active_file = s.active_file,
 				wrap = s.wrap,
 				fold_viewed = s.fold_viewed,
 				since = s.since,

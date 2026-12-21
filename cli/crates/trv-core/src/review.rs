@@ -7,6 +7,7 @@ use trv_contract::*;
 use trv_store::rusqlite::{Connection, OptionalExtension, params};
 use trv_store::sql_err;
 
+use crate::git::{DiffScope, FULL_CONTEXT};
 use crate::model::*;
 use crate::{Ctx, absolute, anchor, diff, relative, text, viewed};
 
@@ -355,19 +356,24 @@ fn commit_files(diffs: &[FileDiff], marks: &HashMap<(String, String), String>, s
         .collect()
 }
 
-fn commits_payload(ctx: &Ctx, row: &ReviewRow, commits: &[CommitRow], with_diff: Option<&str>) -> Result<Vec<Commit>> {
+fn commits_payload(ctx: &Ctx, row: &ReviewRow, commits: &[CommitRow], with_diff: Option<(&str, &ShowArgs)>) -> Result<Vec<Commit>> {
     let marks = viewed::marks(ctx.store.conn(), row.id)?;
     let mut out = Vec::new();
     for c in commits {
-        let diff = ctx.git.commit_diff(Path::new(&row.root), &c.sha)?;
-        let files = commit_files(&diff, &marks, &c.sha);
+        let root = Path::new(&row.root);
+        let standard = ctx.git.commit_diff(root, &c.sha)?;
+        let files = commit_files(&standard, &marks, &c.sha);
+        let diff = match with_diff {
+            Some((sha, args)) if sha == c.sha => Some(show_diff(ctx, root, DiffScope::Commit(sha), standard, args)?),
+            _ => None,
+        };
         out.push(Commit {
             sha: c.sha.clone(),
             patch_id: c.patch_id.clone(),
             position: c.position,
             subject: c.subject.clone(),
             files,
-            diff: (with_diff == Some(c.sha.as_str())).then_some(diff),
+            diff,
         });
     }
     Ok(out)
@@ -421,20 +427,49 @@ pub fn list(ctx: &mut Ctx, args: ListArgs) -> Result<ReviewList> {
     Ok(ReviewList { reviews, next_cursor })
 }
 
-pub fn show(
-    ctx: &mut Ctx,
-    row: ReviewRow,
-    refresh_first: bool,
-    sha: Option<&str>,
-    combined: bool,
-    working_tree: bool,
-    since_last_look: bool,
-) -> Result<ReviewShow> {
-    let scopes = usize::from(sha.is_some()) + usize::from(combined) + usize::from(working_tree);
+#[derive(Default)]
+pub struct ShowArgs {
+    pub refresh: bool,
+    pub sha: Option<String>,
+    pub combined: bool,
+    pub working_tree: bool,
+    pub since_last_look: bool,
+    pub full_file: bool,
+    pub file: Option<String>,
+}
+
+fn show_diff(ctx: &Ctx, root: &Path, scope: DiffScope<'_>, standard: Vec<FileDiff>, args: &ShowArgs) -> Result<Vec<FileDiff>> {
+    if !args.full_file && args.file.is_none() {
+        return Ok(standard);
+    }
+    let file = match args.file.as_deref() {
+        Some(path) => {
+            let Some(f) = standard.iter().find(|f| f.path == path || f.old_path.as_deref() == Some(path)) else {
+                return Ok(Vec::new());
+            };
+            Some(f)
+        }
+        None => None,
+    };
+    ctx.git.diff(root, scope, if args.full_file { FULL_CONTEXT } else { 3 }, file)
+}
+
+pub fn show(ctx: &mut Ctx, row: ReviewRow, args: ShowArgs) -> Result<ReviewShow> {
+    let scopes = usize::from(args.sha.is_some()) + usize::from(args.combined) + usize::from(args.working_tree);
     if scopes > 1 {
         return Err(TrvError::invalid("pass at most one of --sha, --combined, or --working-tree"));
     }
-    let row = if refresh_first && row.state == ReviewState::Active && !row.orphaned() {
+    if args.full_file || args.file.is_some() {
+        if row.kind == ReviewKind::Doc {
+            return Err(TrvError::invalid("--full-file and --file are only for code reviews")
+                .hint("Omit --full-file and --file to show a document review."));
+        }
+        if scopes == 0 {
+            return Err(TrvError::invalid("--full-file and --file need a diff scope")
+                .hint("Pass --combined, --working-tree or --sha SHA."));
+        }
+    }
+    let row = if args.refresh && row.state == ReviewState::Active && !row.orphaned() {
         refresh(ctx, &row)?;
         load_review(ctx.store.conn(), row.id)?
     } else {
@@ -457,7 +492,7 @@ pub fn show(
     let files;
     match row.kind {
         ReviewKind::Doc => {
-            if sha.is_some() || combined || working_tree || since_last_look {
+            if scopes != 0 || args.since_last_look {
                 return Err(TrvError::invalid("--sha, --combined, --working-tree and --since-last-look are only for code reviews"));
             }
             let status = viewed::doc_status(ctx, &row)?;
@@ -480,31 +515,35 @@ pub fn show(
             let mut rows = commit_rows(conn, row.id)?;
             let seen = last_look_row(conn, row.id, &rows)?;
             last_look = seen.map(|c| c.sha.clone());
-            if let Some(pos) = seen.map(|c| c.position).filter(|_| since_last_look) {
+            if let Some(pos) = seen.map(|c| c.position).filter(|_| args.since_last_look) {
                 rows.retain(|c| c.position > pos);
             }
             let shas: Vec<String> = rows.iter().map(|c| c.sha.clone()).collect();
-            let want = sha.map(|s| crate::git::Git::match_sha(&shas, s).map(str::to_string)).transpose()?;
+            let want = args.sha.as_deref().map(|s| crate::git::Git::match_sha(&shas, s)).transpose()?;
             let (cs, c_files, c_diff, w_files, w_diff) = if row.orphaned() {
                 (Vec::new(), Some(Vec::new()), None, Some(Vec::new()), None)
             } else {
-                let cs = commits_payload(ctx, &row, &rows, want.as_deref())?;
+                let root = Path::new(&row.root);
+                let cs = commits_payload(ctx, &row, &rows, want.map(|s| (s, &args)))?;
                 let marks = viewed::marks(conn, row.id)?;
-                let cdiff = if let (Some(base), Some(head)) = (row.base.as_deref(), row.head.as_deref()) {
-                    if since_last_look && let Some(seen_sha) = last_look.as_deref() {
-                        let head_sha = ctx.git.rev(Path::new(&row.root), head)?;
-                        ctx.git.range_diff(Path::new(&row.root), seen_sha, &head_sha)?
+                let (c_files, c_diff) = if let (Some(base), Some(head)) = (row.base.as_deref(), row.head.as_deref()) {
+                    let head_sha;
+                    let scope = if args.since_last_look && let Some(seen_sha) = last_look.as_deref() {
+                        head_sha = ctx.git.rev(root, head)?;
+                        DiffScope::Range(seen_sha, &head_sha)
                     } else {
-                        ctx.git.combined_diff(Path::new(&row.root), base, head)?
-                    }
+                        DiffScope::Combined(base, head)
+                    };
+                    let cdiff = ctx.git.diff(root, scope, 3, None)?;
+                    let files = commit_files(&cdiff, &marks, "");
+                    let diff = args.combined.then(|| show_diff(ctx, root, scope, cdiff, &args)).transpose()?;
+                    (files, diff)
                 } else {
-                    Vec::new()
+                    (Vec::new(), args.combined.then(Vec::new))
                 };
-                let c_files = commit_files(&cdiff, &marks, "");
-                let c_diff = combined.then_some(cdiff);
-                let wdiff = ctx.git.working_tree_diff(Path::new(&row.root))?;
+                let wdiff = ctx.git.working_tree_diff(root)?;
                 let w_files = commit_files(&wdiff, &marks, viewed::WORKING_TREE_SHA);
-                let w_diff = working_tree.then_some(wdiff);
+                let w_diff = args.working_tree.then(|| show_diff(ctx, root, DiffScope::WorkingTree, wdiff, &args)).transpose()?;
                 (cs, Some(c_files), c_diff, Some(w_files), w_diff)
             };
             files = count_commit_files(&cs);
@@ -671,6 +710,28 @@ struct CombinedMove {
     outdated: bool,
 }
 
+fn relocate_lines<'a>(
+    ctx: &Ctx,
+    root: &Path,
+    scope: DiffScope<'a>,
+    t: &'a ThreadRow,
+    file: &FileDiff,
+    full: &mut HashMap<(DiffScope<'a>, &'a str), Vec<FileDiff>>,
+) -> Result<Option<(u32, u32)>> {
+    let (Some(path), Some(quote)) = (t.path.as_deref(), t.quote.as_deref()) else {
+        return Ok(None);
+    };
+    let find = |f: &FileDiff| diff::find_lines(f, t.side.unwrap_or(Side::New), quote, t.line_start.unwrap_or(1) as u32);
+    if let Some(lines) = find(file) {
+        return Ok(Some(lines));
+    }
+    let files = match full.entry((scope, path)) {
+        std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+        std::collections::hash_map::Entry::Vacant(e) => e.insert(ctx.git.diff(root, scope, FULL_CONTEXT, Some(file))?),
+    };
+    Ok(files.first().and_then(find))
+}
+
 fn refresh_git(ctx: &mut Ctx, row: &ReviewRow) -> Result<()> {
     let root = PathBuf::from(&row.root);
     let (Some(base), Some(head)) = (row.base.clone(), row.head.clone()) else {
@@ -685,6 +746,7 @@ fn refresh_git(ctx: &mut Ctx, row: &ReviewRow) -> Result<()> {
     let mut moves: Vec<(i64, Move)> = Vec::new();
     // (old sha, Some(new sha)) moves marks; (old sha, None) deletes them.
     let mut mark_moves: Vec<(String, Option<String>)> = Vec::new();
+    let mut full = HashMap::new();
 
     if commits_changed {
         let old_by_sha: HashMap<&str, &CommitRow> = old.iter().map(|c| (c.sha.as_str(), c)).collect();
@@ -725,14 +787,10 @@ fn refresh_git(ctx: &mut Ctx, row: &ReviewRow) -> Result<()> {
                 }
                 let file = t.path.as_deref().and_then(|p| diffs[&c.sha].iter().find(|f| f.path == p));
                 let m = match (t.anchor, file) {
-                    (AnchorKind::Lines, Some(f)) => {
-                        let side = t.side.unwrap_or(Side::New);
-                        let near = t.line_start.unwrap_or(1) as u32;
-                        match t.quote.as_deref().and_then(|q| diff::find_lines(f, side, q, near)) {
-                            Some(lines) => Move::To { sha: c.sha.clone(), lines: Some(lines) },
-                            None => Move::Outdated,
-                        }
-                    }
+                    (AnchorKind::Lines, Some(f)) => match relocate_lines(ctx, &root, DiffScope::Commit(&c.sha), t, f, &mut full)? {
+                        Some(lines) => Move::To { sha: c.sha.clone(), lines: Some(lines) },
+                        None => Move::Outdated,
+                    },
                     (AnchorKind::File, Some(_)) => Move::To { sha: c.sha.clone(), lines: None },
                     _ => Move::Outdated,
                 };
@@ -750,22 +808,20 @@ fn refresh_git(ctx: &mut Ctx, row: &ReviewRow) -> Result<()> {
         let cdiff = ctx.git.combined_diff(&root, &base, &head)?;
         let mut wdiff: Option<Vec<FileDiff>> = None;
         for t in combined_threads {
-            let side = t.side.unwrap_or(Side::New);
-            let near = t.line_start.unwrap_or(1) as u32;
-            let find_in = |diffs: &[FileDiff]| {
-                t.path
-                    .as_deref()
-                    .and_then(|p| diffs.iter().find(|f| f.path == p))
-                    .and_then(|f| t.quote.as_deref().and_then(|q| diff::find_lines(f, side, q, near)))
+            let mut find_in = |scope, diffs: &[FileDiff]| {
+                match diffs.iter().find(|f| Some(f.path.as_str()) == t.path.as_deref()) {
+                    Some(f) => relocate_lines(ctx, &root, scope, t, f, &mut full),
+                    None => Ok(None),
+                }
             };
-            let found = match find_in(&cdiff) {
+            let found = match find_in(DiffScope::Combined(&base, &head), &cdiff)? {
                 Some(hit) => Some(hit),
                 None => {
                     let wd = match &wdiff {
                         Some(d) => d,
                         None => wdiff.insert(ctx.git.working_tree_diff(&root)?),
                     };
-                    find_in(wd)
+                    find_in(DiffScope::WorkingTree, wd)?
                 }
             };
             match found {

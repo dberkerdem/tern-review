@@ -847,6 +847,8 @@ M.KEYS = {
 	{ keys = "v / V", group = "Review", doc = "Mark file / all files viewed", git = "Mark file / commit viewed" },
 	{ keys = "s", group = "Review", doc = "Send round", git = "Send round" },
 	{ keys = "b", group = "Review", doc = "Toggle file sidebar", git = "Toggle file sidebar" },
+	{ keys = "w", group = "Review", doc = "", git = "Toggle full file / hunk diff" },
+	{ keys = "m", group = "Review", doc = "", git = "Toggle one file / all files" },
 	{ keys = "z", group = "Review", doc = "", git = "Fold / expand all files" },
 	{ keys = "h / ?", group = "Review", doc = "Toggle this help", git = "Toggle this help" },
 } :: { KeyRow }

@@ -279,6 +279,119 @@ fn combined_diff_show_stats_and_validation() {
     env.trv(&["review", "show", &doc_rv, "--combined"]).fails(2);
 }
 
+fn full_file_repo(env: &Env) -> (std::path::PathBuf, String, String) {
+    let repo = env.repo("r");
+    let text = (1..=60).map(|i| format!("line {i}\n")).collect::<String>();
+    std::fs::write(repo.join("work.txt"), &text).unwrap();
+    env.commit(&repo, "old.txt", &text, "base");
+    env.git(&repo, &["checkout", "-qb", "feature"]);
+    env.git(&repo, &["mv", "old.txt", "new.txt"]);
+    std::fs::write(repo.join("extra.txt"), "extra\n").unwrap();
+    let changed = text.replace("line 30\n", "changed\n");
+    let sha = env.commit(&repo, "new.txt", &changed, "edit and rename");
+    std::fs::write(repo.join("work.txt"), &changed).unwrap();
+    std::fs::write(repo.join("untracked.txt"), "untracked\n").unwrap();
+    let rv = env.trv_at(&repo, &["review", "create", "--base", "main"]).ok()["id"].as_str().unwrap().to_string();
+    (repo, rv, sha)
+}
+
+#[test]
+fn full_file_diff_keeps_file_lists_stats_and_viewed_marks() {
+    let env = Env::new();
+    let (_, rv, sha) = full_file_repo(&env);
+    for (scope, file, list, diff) in [
+        (&["--combined"][..], "new.txt", "combined_files", "combined_diff"),
+        (&["--sha", &sha][..], "new.txt", "files", "diff"),
+        (&["--working-tree"][..], "work.txt", "working_files", "working_diff"),
+    ] {
+        let mark_scope = if scope[0] == "--combined" { &[][..] } else { scope };
+        env.trv(&[&["--as", "reviewer", "viewed", "set", &rv, "--file", file][..], mark_scope].concat()).ok();
+        let mut args = vec!["review", "show", &rv, "--file", file];
+        args.extend_from_slice(scope);
+        let normal = env.trv(&args).ok();
+        args.push("--full-file");
+        let full = env.trv(&args).ok();
+        let (normal, full) = if scope[0] == "--sha" {
+            (&normal["commits"][0], &full["commits"][0])
+        } else {
+            (&normal, &full)
+        };
+        assert_eq!(normal[diff].as_array().unwrap().len(), 1);
+        assert_eq!(normal[diff][0]["hunks"][0]["new_start"], 27);
+        assert_eq!(full[list], normal[list]);
+        let files = full[list].as_array().unwrap();
+        assert_eq!(files.len(), 2);
+        let marked = files.iter().find(|f| f["path"] == file).unwrap();
+        assert_eq!(marked["viewed"], true);
+        assert_eq!(marked["additions"], 1);
+        assert_eq!(marked["deletions"], 1);
+        assert_eq!(full[diff].as_array().unwrap().len(), 1);
+        let d = &full[diff][0];
+        assert_eq!(d["path"], file);
+        if file == "new.txt" {
+            assert_eq!(d["old_path"], "old.txt");
+        }
+        let lines = d["hunks"][0]["lines"].as_array().unwrap();
+        assert_eq!(lines[0]["text"], "line 1");
+        assert_eq!(lines[0]["old"], 1);
+        assert_eq!(lines[0]["new"], 1);
+        assert_eq!(lines[29]["kind"], "del");
+        assert_eq!(lines[30]["text"], "changed");
+        assert_eq!(lines.last().unwrap()["text"], "line 60");
+    }
+    let untracked = env.trv(&["review", "show", &rv, "--working-tree", "--full-file", "--file", "untracked.txt"]).ok();
+    assert_eq!(untracked["working_diff"].as_array().unwrap().len(), 1);
+    assert_eq!(untracked["working_diff"][0]["hunks"][0]["lines"][0]["text"], "untracked");
+    let all = env.trv(&["review", "show", &rv, "--combined", "--full-file"]).ok();
+    assert_eq!(all["combined_diff"].as_array().unwrap().len(), 2);
+    let marks = env.trv(&["viewed", "list", &rv]).ok();
+    assert_eq!(marks["marks"].as_array().unwrap().len(), 3);
+    assert!(marks["marks"].as_array().unwrap().iter().all(|m| m["viewed"] == true));
+}
+
+#[test]
+fn full_file_threads_relocate_outside_standard_hunks() {
+    let env = Env::new();
+    let (repo, rv, sha) = full_file_repo(&env);
+    for (scope, file, side) in [
+        (&[][..], "new.txt", "new"),
+        (&["--sha", &sha][..], "old.txt", "old"),
+        (&["--working-tree"][..], "work.txt", "new"),
+    ] {
+        let mut args = vec!["thread", "add", &rv, "--file", file, "--side", side, "--lines", "10-11", "--body", "context"];
+        args.extend_from_slice(scope);
+        env.trv(&args).fails(2);
+        args.push("--full-file");
+        let added = env.trv(&args).ok();
+        assert_eq!(added["thread"]["anchor"]["quote"], "line 10\nline 11");
+    }
+    env.git(&repo, &["commit", "--amend", "-qm", "reword"]);
+    let reworded = env.git(&repo, &["rev-parse", "HEAD"]);
+    let work = repo.join("work.txt");
+    let text = std::fs::read_to_string(&work).unwrap();
+    std::fs::write(&work, format!("header\n{text}")).unwrap();
+    env.trv(&["review", "refresh", &rv]).ok();
+    let s = env.trv(&["review", "show", &rv]).ok();
+    let threads = s["threads"].as_array().unwrap();
+    assert_eq!(threads.len(), 3);
+    assert!(threads.iter().all(|t| t["outdated"] == false));
+    assert_eq!(threads[1]["anchor"]["sha"], reworded);
+    assert_eq!(threads[2]["anchor"]["line_start"], 11);
+    assert_eq!(threads[2]["anchor"]["line_end"], 12);
+}
+
+#[test]
+fn full_file_options_require_a_code_diff() {
+    let env = Env::new();
+    let (repo, rv) = code_repo(&env);
+    let doc = env.doc_review(&repo, "notes.md", "# Notes\n");
+    for flags in [&["--full-file"][..], &["--file", "notes.md"][..]] {
+        env.trv(&[&["review", "show", &rv][..], flags].concat()).fails(2);
+        env.trv(&[&["review", "show", &doc, "--combined"][..], flags].concat()).fails(2);
+    }
+    env.trv(&["thread", "add", &doc, "--file", "notes.md", "--full-file", "--body", "bad"]).fails(2);
+}
+
 #[test]
 fn combined_diff_thread_add_relocate_outdated_and_apply() {
     let env = Env::new();

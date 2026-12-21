@@ -61,6 +61,7 @@ export type ConfirmOpts = {
 export type FileHeaderOpts = {
 	path: string, old_path: string?, status: string?, additions: number?, deletions: number?,
 	thread_count: number?, viewed: boolean, folded: boolean?, foldable: boolean?,
+	full_file: boolean?, pager: { index: number, total: number }?,
 	read_only: boolean, icon: string?, key: string?,
 }
 
@@ -537,6 +538,13 @@ function M.file_header(opts: FileHeaderOpts): Node
 	end
 
 	local right: { Node } = {}
+	local pager = opts.pager
+	if pager and pager.total > 1 then
+		table.insert(right, small("", "prev_file", { icon = "arrow-left", title = "Previous file (K)" }))
+		table.insert(right, M.keyed(ui.text({ ui.span(string.format("%d/%d", pager.index, pager.total), "muted mono") }),
+			"file-count", { role = "trv-count" }))
+		table.insert(right, small("", "next_file", { icon = "arrow-right", title = "Next file (J)" }))
+	end
 	if not opts.read_only then
 		table.insert(right, small("", "file_comment=" .. opts.path, {
 			icon = "message",
@@ -547,6 +555,13 @@ function M.file_header(opts: FileHeaderOpts): Node
 		icon = "open",
 		title = "Open in editor (o)",
 	}))
+	if opts.full_file ~= nil then
+		table.insert(right, small("Full file", "toggle_full_file", {
+			icon = "expand",
+			on = opts.full_file,
+			title = "Show entire file with diffs inline (w)",
+		}))
+	end
 	if not opts.read_only then
 		table.insert(right, small("Viewed", "toggle_viewed=" .. opts.path, {
 			icon = "check",
@@ -559,12 +574,13 @@ function M.file_header(opts: FileHeaderOpts): Node
 	return ui.node("row", {
 		key = opts.key or "h",
 		role = "trv-file-head",
+		wrap = false,
 		justify = "between",
 		align = "center",
 		gap = "sm",
 	}, {
-		ui.node("row", { gap = "sm", align = "center" }, left),
-		ui.node("row", { gap = "xs", align = "center" }, right),
+		ui.node("row", { gap = "sm", align = "center", wrap = false }, left),
+		ui.node("row", { gap = "xs", align = "center", wrap = false }, right),
 	})
 end
 

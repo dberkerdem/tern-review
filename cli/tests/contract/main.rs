@@ -49,6 +49,16 @@ fn schema_lists_commands_codes_and_settings() {
     assert_eq!(codes.keys().cloned().collect::<Vec<_>>(), ["0", "1", "2", "3", "4", "5", "77"]);
     assert_eq!(s["aliases"]["r"], "review");
     assert!(s["commands"]["thread"].as_array().unwrap().contains(&Value::from("reply")));
+    for (command, flag, takes_value) in [
+        ("review show", "--full-file", false),
+        ("review show", "--file", true),
+        ("thread add", "--full-file", false),
+    ] {
+        let args = s["details"][command]["args"].as_array().unwrap();
+        let arg = args.iter().find(|a| a["name"] == flag).unwrap();
+        assert_eq!(arg["takes_value"], takes_value);
+        assert_eq!(arg["required"], false);
+    }
     let keys: Vec<&str> = s["settings"].as_array().unwrap().iter().map(|x| x["key"].as_str().unwrap()).collect();
     assert!(keys.contains(&"colors.resolved") && keys.contains(&"limits.exec_timeout_ms"));
     assert_eq!(s["watch_events"].as_array().unwrap().len(), 5);
@@ -270,6 +280,9 @@ fn payloads_match_schema_and_hints_are_real() {
     check("review show", r(&["review", "show", "rv_2", "--sha", &sha[..8]]));
     check("review show", r(&["review", "show", "rv_2", "--combined"]));
     check("review show", r(&["review", "show", "rv_2", "--working-tree"]));
+    check("review show", r(&["review", "show", "rv_2", "--combined", "--full-file", "--file", "src/x.rs"]));
+    check("review show", r(&["review", "show", "rv_2", "--working-tree", "--full-file", "--file", "src/wt.rs"]));
+    check("review show", r(&["review", "show", "rv_2", "--sha", &sha[..8], "--full-file", "--file", "src/x.rs"]));
     check("review show", r(&["review", "show", "rv_99"]));
     check("review refresh", r(&["review", "refresh", "rv_1"]));
     check("review pin", r(&["review", "pin", "rv_1", "--command", "agent-x"]));
@@ -277,6 +290,7 @@ fn payloads_match_schema_and_hints_are_real() {
     check("thread add", r(&["--as", "reviewer", "thread", "add", "rv_1", "--file", "a.md", "--body", "file note"]));
     check("thread add", r(&["thread", "add", "rv_2", "--sha", &sha[..8], "--file", "src/x.rs", "--side", "new", "--lines", "1-1", "--body", "l"]));
     check("thread add", r(&["thread", "add", "rv_2", "--file", "src/x.rs", "--side", "new", "--lines", "1-1", "--body", "combined"]));
+    check("thread add", r(&["thread", "add", "rv_2", "--full-file", "--file", "src/x.rs", "--side", "new", "--lines", "1", "--body", "full"]));
     check("thread add", r(&["thread", "add", "rv_2", "--working-tree", "--file", "src/wt.rs", "--side", "new", "--lines", "1-1", "--body", "wt"]));
     check("thread add", r(&["thread", "add", "rv_2", "--working-tree", "--file", "src/wt.rs", "--side", "new", "--lines", "5-6", "--body", "bad"]));
     check("thread add", r(&["thread", "add", "rv_2", "--file", "src/x.rs", "--side", "new", "--lines", "5-6", "--body", "bad"]));

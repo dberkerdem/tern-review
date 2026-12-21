@@ -103,6 +103,12 @@ pub enum ReviewVerb {
         /// Include the parsed working-tree diff (staged, unstaged, untracked; code reviews).
         #[arg(long)]
         working_tree: bool,
+        /// Include unchanged lines from the start to the end of each changed file.
+        #[arg(long)]
+        full_file: bool,
+        /// Restrict the parsed diff to this path without filtering file lists.
+        #[arg(long, value_name = "PATH")]
+        file: Option<String>,
         /// Only commits after the reviewer's last look (code reviews).
         #[arg(long)]
         since_last_look: bool,
@@ -151,9 +157,10 @@ fn review(run: &Run, verb: ReviewVerb, notes: &mut Vec<String>) -> Result<Value>
             &mut ctx,
             review::ListArgs { all, state, file, limit: paging.limit, cursor: paging.cursor },
         )?),
-        ReviewVerb::Show { rv, refresh, sha, combined, working_tree, since_last_look } => {
+        ReviewVerb::Show { rv, refresh, sha, combined, working_tree, since_last_look, full_file, file } => {
             let row = review::resolve(&mut ctx, rv.as_deref())?;
-            to_value(review::show(&mut ctx, row, refresh, sha.as_deref(), combined, working_tree, since_last_look)?)
+            let args = review::ShowArgs { refresh, sha, combined, working_tree, since_last_look, full_file, file };
+            to_value(review::show(&mut ctx, row, args)?)
         }
         ReviewVerb::Seen { rv } => {
             ctx.require_reviewer("review seen")?;
@@ -214,6 +221,9 @@ pub struct AnchorArgs {
     /// Anchor on the working-tree diff (staged, unstaged, untracked; code reviews).
     #[arg(long)]
     pub working_tree: bool,
+    /// Allow --lines anywhere in a changed file, including unchanged context.
+    #[arg(long)]
+    pub full_file: bool,
     /// Side of the diff for --lines.
     #[arg(long, value_enum)]
     pub side: Option<Side>,
@@ -332,6 +342,7 @@ fn thread_cmd(run: &Run, verb: ThreadVerb, notes: &mut Vec<String>) -> Result<Va
                     range: anchor.range,
                     sha: anchor.sha,
                     working_tree: anchor.working_tree,
+                    full_file: anchor.full_file,
                     side: anchor.side,
                     lines: anchor.lines,
                     severity,

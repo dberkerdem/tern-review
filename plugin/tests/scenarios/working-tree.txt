@@ -7,18 +7,28 @@
 plugins expect "wt test"
 plugins expect "untracked.rs"
 plugins expect "Uncommitted change"
+! tern ctl --control "${TERN_CONFIG_DIR%/tern}/ctl.sock" 'plugins expect "pub fn y() {}"' 2>&1 | grep -q '"ok":false'
+! tern ctl --control "${TERN_CONFIG_DIR%/tern}/ctl.sock" 'plugins expect "Second para with foo."' 2>&1 | grep -q '"ok":false'
 key j
 key c
 type "uncommitted note"
 key Enter
 ! sleep 1.5 && "$TRV" --as reviewer thread list rv_3 | jq -e '.threads[] | select(.anchor.sha == null and .anchor.path == "design.md" and .anchor.quote == "Uncommitted change" and .messages[0].body == "uncommitted note")' >/dev/null
+key w
+! sleep 1.5
+plugins expect "Second para with foo."
+plugins expect "Uncommitted change"
 # The next comment must land on the untracked file without moving the cursor.
 key v
 ! sleep 1.5 && "$TRV" --as reviewer viewed list rv_3 | jq -e '.marks[] | select(.path == "design.md" and .sha == "working-tree" and .viewed == true)' >/dev/null
+plugins expect "pub fn x() {}"
+! tern ctl --control "${TERN_CONFIG_DIR%/tern}/ctl.sock" 'plugins expect "Uncommitted change"' 2>&1 | grep -q '"ok":false'
 key c
 type "untracked note"
 key Enter
 ! sleep 1.5 && "$TRV" --as reviewer thread list rv_3 | jq -e '.threads[] | select(.anchor.path == "untracked.rs" and .anchor.quote == "pub fn x() {}" and .messages[0].body == "untracked note")' >/dev/null
+key m
+! sleep 1.5
 plugins expect "pub fn y() {}"
 key z
 plugins expect "untracked.rs"
