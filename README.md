@@ -67,6 +67,7 @@ Document review comes first; code review second.
 - Press `b` to toggle the **Files | Threads** sidebar in code or document reviews, even for a single document. Click a thread to jump to its file and line, switching commits if needed.
 - Each file has one frame around its header, content or diff, and inline comments. Fold the file to show just the header.
 - Code reviews show **One file** at a time by default. Use the pager or `J`/`K` to switch files, or press `m` to stack **All files**. Toggle **Full file** (`w`) to see changes inline and comment on unchanged lines.
+- Use `F7`/`⇧F7` to jump to the next/previous change block in the file, especially in **Full file** mode. Press `o` to open the focused line in Tern's editor beside the review for LSP navigation (`F12`, ⌘-click, Find References).
 - In code reviews, `z` or **Diff Options** folds or expands all files. Click **Open** in a file header to open Tern's editor at the first changed line.
 - The resizable file tree shows line counts, viewed checks, and thread badges. Viewed files fold automatically (advancing to the next unviewed file) and unfold on click or when their diff changes.
 - Each thread card has Resolve/Reopen, Ask and Collapse buttons; the keys do the same.

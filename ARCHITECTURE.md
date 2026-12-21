@@ -703,6 +703,7 @@ Colors come from Tern's highlight API (`cx.session:annotate`): a `tone` per note
 | Key | Group | `review-doc` | `review-git` |
 |---|---|---|---|
 | `j` / `k` | Move | Next / previous thread: selects and expands it in place | Move line cursor down / up (`↓` / `↑` also work; thread jumps use `n`/`N`) |
+| `F7` / `⇧F7` (`⌥↓` / `⌥↑`) | Move | | Next / previous change block in the current file |
 | `n` / `N` | Move | Next / previous agent thread or reviewer thread with unread agent replies across files (moves file automatically) | Next / previous agent thread or reviewer thread with unread agent replies across files and commits (moves file/commit automatically) |
 | `⇧↑` / `⇧↓` | Move | | Extend line selection up / down line by line (mouse drag in gutter also selects lines) |
 | `J` / `K` | Move | Next / previous file | Next / previous file |
@@ -723,7 +724,7 @@ Colors come from Tern's highlight API (`cx.session:annotate`): a `tone` per note
 | `t` | Threads | Cycle severity of the selected thread: `question`, `nit`, `blocking` | Same |
 | `r` / `R` | Threads | Resolve / reopen thread | Resolve / reopen thread |
 | `a` | Threads | Ask agent about the selected thread now | Same |
-| `o` | Threads | Open the thread's place in Tern's editor | Same |
+| `o` | Threads | Open the thread's location in Tern's editor beside the review | Open the focused diff line or thread location in Tern's editor beside the review, even on lines without comments |
 | `y` | Threads | Copy thread reference (`rv_42#c5`) | Same |
 | `f` | Filter | Filter menu: `all`, `agent only`, `open only`, `blocking only` | Same |
 | `v` / `V` | Review | Mark file viewed / all files viewed | Mark file viewed (auto-folds) / all files of the active scope viewed |
@@ -740,7 +741,7 @@ Navigation rules (TERN-12, TERN-13, TERN-17):
 
 Help popup (TERN-14):
 - Pressing `h` (alias `?`) opens a help popup centered over the block in the host view `layer` region.
-- It is built from the same key table above, grouped **Move** (`j`/`k`, `n`/`N`, `J`/`K`, `u`, `[`/`]`), **View** (`b`, plus `w`, `m`, `z` in code reviews), **Threads** (`c`, `C`, `Enter`, `x`/`X`, `d`, `t`, `r`/`R`, `a`, `o`, `y`), **Filter** (`f`), and **Review** (`v`/`V`, `s`, `h`/`?`), plus a line noting that Tern shortcuts (⌘P, ⇧⌘F, ⇧⌘⏎) still work.
+- It is built from the same key table above, grouped **Move** (`j`/`k`, `F7`/`⇧F7` or `⌥↓`/`⌥↑` in code reviews, `n`/`N`, `J`/`K`, `u`, `[`/`]`), **View** (`b`, plus `w`, `m`, `z` in code reviews), **Threads** (`c`, `C`, `Enter`, `x`/`X`, `d`, `t`, `r`/`R`, `a`, `o`, `y`), **Filter** (`f`), and **Review** (`v`/`V`, `s`, `h`/`?`), plus a line noting that Tern shortcuts (⌘P, ⇧⌘F, ⇧⌘⏎) still work.
 - It closes on `Esc` or `h`.
 - Other review keys do nothing while the popup is open.
 
@@ -819,7 +820,7 @@ The goal is the full product, MUST and SHOULD; no throwaway spike. The CLI comes
 | GIT-1, GIT-2, GIT-3, GIT-4, GIT-5, GIT-8 | 2.1 (`review-git`), 3.1, 4.3, 7.5, 8, 9, 11 (questions 5, 6) |
 | GIT-6, GIT-7 | 2.1 (`review-git`), CLI.md section 8 (`review seen`, `--since-last-look`) |
 | GIT-9, GIT-10, GIT-11 | 2.1 (`review-git`, `split` + `tree` sidebar, `All changes \| Working tree \| Commits` tabs, auto-fold), 4.2 (schema v3), 4.3 (combined and `working_tree_diff` refresh), CLI.md section 8 |
-| GIT-12 | 2.1 (file pager and layout), 2.2, 4.3, 8.2 (`w`, `m`), CLI.md sections 8 and 10 |
+| GIT-12 | 2.1 (file pager and layout), 2.2, 4.3, 8.2 (`w`, `m`, `F7`/`⇧F7`), CLI.md sections 8 and 10 |
 | TERN-1, TERN-2 | 2.1, 8 |
 | TERN-3, TERN-5 | 7.6 |
 | TERN-4, TERN-6 | 4.1, 7.1 |

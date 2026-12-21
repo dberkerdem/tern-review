@@ -30,6 +30,22 @@
   box-shadow: inset 0 0 0 1px var(--l2);
 }
 
+[data-surface^="plugin.tern-review."] [data-role="trv-file-left"] {
+  min-width: 0;
+  overflow: hidden;
+}
+
+[data-surface^="plugin.tern-review."] [data-role="trv-file-path"] {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+[data-surface^="plugin.tern-review."] [data-role="trv-file-right"] {
+  flex-shrink: 0;
+}
+
 [data-surface="plugin.tern-review.review-git"] [data-role="trv-file-sec"] {
   border-radius: var(--r-ctl);
   box-shadow: inset 0 0 0 1px var(--l2);

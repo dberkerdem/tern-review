@@ -63,6 +63,31 @@ do
 	eq(total, 3, "agent counter total")
 end
 
+do
+	local runs = model.change_runs({
+		{ kind = "file" },
+		{ kind = "hunk" },
+		{ kind = "line", lk = "del" },
+		{ kind = "line", lk = "add" },
+		{ kind = "line", lk = "add" },
+		{ kind = "line", lk = "context" },
+		{ kind = "line", lk = "del" },
+		{ kind = "hunk" },
+		{ kind = "line", lk = "add" },
+	})
+	eq(table.concat(runs, ","), "3,7,9", "mixed changes stay together; context and hunk headers split runs")
+	eq(#model.change_runs({}), 0, "empty diff has no changes")
+	eq(#model.change_runs({ { kind = "line", lk = "context" } }), 0, "context has no changes")
+	eq(model.step_change(runs, 3, 1), 7, "next skips the current run start")
+	eq(model.step_change(runs, 4, 1), 7, "next from inside a run")
+	eq(model.step_change(runs, 7, -1), 3, "previous skips the current run start")
+	eq(model.step_change(runs, 5, -1), 3, "previous from inside a run returns to its start")
+	eq(model.step_change(runs, 9, 1), 3, "next wraps to first change")
+	eq(model.step_change(runs, 3, -1), 9, "previous wraps to last change")
+	eq(model.step_change({}, 0, 1), nil, "no next change")
+	eq(model.step_change({}, 0, -1), nil, "no previous change")
+end
+
 -- Filters.
 do
 	local resolved = t("c1", "reviewer", "a.md", 1, { status = "resolved" })
@@ -142,6 +167,8 @@ do
 	eq(has(doc, "b"), true, "doc has sidebar toggle key")
 	eq(has(git, "b"), true, "git has sidebar toggle key")
 	eq(has(git, "w"), true, "git has full file context key")
+	eq(has(git, "F7 / ⇧F7"), true, "git has change navigation keys")
+	eq(has(doc, "F7 / ⇧F7"), false, "documents omit change navigation keys")
 	eq(has(git, "m"), true, "git has file layout key")
 	eq(has(doc, "w"), false, "doc has no full file context key")
 	eq(has(doc, "m"), false, "doc has no file layout key")

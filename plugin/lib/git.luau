@@ -14,13 +14,14 @@ local M = {}
 type Scope = "combined" | "working" | "commits"
 
 type Row = {
-	key: string,
 	kind: string, -- "file" | "hunk" | "line"
+	lk: string?, -- "context" | "add" | "del"
+} & {
+	key: string,
 	file_idx: number,
 	path: string,
 	text: string?,
 	ctx: string?,
-	lk: string?, -- "context" | "add" | "del"
 	old: number?,
 	new: number?,
 	segs: { model.WordSegment }?,
@@ -81,6 +82,7 @@ export type State = {
 	scroll: string?,
 	pending_goto: string?,
 	pending_thread: string?,
+	pending_line: { path: string, line: number, old: boolean? }?,
 }
 
 local function threads(s: State): { model.Thread }
@@ -258,6 +260,18 @@ end
 
 -- ---------- rows ----------
 
+local function focus_first_change(s: State, path: string?): boolean
+	for _, i in model.change_runs(s.rows) do
+		local row = s.rows[i]
+		if not path or row.path == path then
+			s.cursor = i
+			s.scroll = row.key
+			return true
+		end
+	end
+	return false
+end
+
 local function build_rows(s: State)
 	local rows: { Row } = {}
 	for fi, f in (s.diff or {}) :: { any } do
@@ -292,10 +306,32 @@ local function build_rows(s: State)
 		end
 	end
 	s.rows = rows
+	local pending = s.pending_line
+	s.pending_line = nil
+	if pending then
+		local match: number? = nil
+		for i, r in rows do
+			if r.kind == "line" and r.path == pending.path and (r.new == pending.line or r.old == pending.line) then
+				match = i
+				if (if pending.old then r.old else r.new) == pending.line then
+					break
+				end
+			end
+		end
+		if match then
+			s.cursor = match
+			s.scroll = rows[match].key
+			return
+		end
+	end
 	if s.cursor > #rows or (rows[s.cursor] and rows[s.cursor].kind ~= "line") then
 		s.cursor = 0
 	end
-	if s.cursor == 0 then
+	if s.cursor == 0 and not s.pending_goto then
+		if s.full_file and focus_first_change(s, nil) then
+			s.active_file = rows[s.cursor].path
+			return
+		end
 		local vmap = viewed_map(s)
 		for i, r in rows do
 			if r.kind == "line" and r.path == s.active_file and not is_file_folded(s, r.path, vmap[r.path] == true) then
@@ -317,6 +353,9 @@ end
 local function focus_file(s: State, path: string)
 	s.file_folded[path] = false
 	s.anchor = nil
+	if s.full_file and focus_first_change(s, path) then
+		return
+	end
 	local file_key: string? = nil
 	for i, r in s.rows do
 		if r.path == path then
@@ -337,6 +376,7 @@ end
 
 local function request_file(s: State, path: string, thread: string?)
 	s.active_file = path
+	s.pending_line = nil
 	s.pending_goto = path
 	s.pending_thread = thread
 	s.sel = thread
@@ -558,6 +598,13 @@ local function set_layout(s: State, single: boolean)
 end
 
 local function toggle_full_file(s: State)
+	local r = s.rows[s.cursor]
+	if r and r.kind == "line" then
+		local line = r.new or r.old
+		if line then
+			s.pending_line = { path = r.path, line = line, old = r.new == nil }
+		end
+	end
 	s.full_file = not s.full_file
 	show_diff(s)
 end
@@ -960,6 +1007,19 @@ local function key(s: State, k: Key, cx: BlockCx): boolean?
 			write(s, { "review", "close", s.rv :: string, "--state", "closed" })
 			return true
 		end
+	end
+	if (k.name == "f7" and not k.alt) or (k.alt and (k.name == "down" or k.name == "up")) then
+		local dir = if k.name == "up" or (k.name == "f7" and k.shift) then -1 else 1
+		local nxt = model.step_change(model.change_runs(s.rows), s.cursor, dir)
+		if nxt then
+			local row = s.rows[nxt]
+			s.cursor = nxt
+			s.anchor = nil
+			s.active_file = row.path
+			s.file_folded[row.path] = false
+			s.scroll = row.key
+		end
+		return true
 	end
 	local ch = k.text or k.name
 	local ro = read_only(s)
@@ -1553,6 +1613,7 @@ local function build_view(s: State): (any, string?, string?)
 				folded = folded,
 				foldable = true,
 				full_file = s.full_file,
+				compact = s.cx.cols < 96,
 				pager = if s.single_file then { index = file_index(files, f.path) or 1, total = #files } else nil,
 				read_only = ro,
 				key = header_key,
@@ -2195,6 +2256,7 @@ function M.define()
 				scroll = nil,
 				pending_goto = nil,
 				pending_thread = nil,
+				pending_line = nil,
 			}
 			shared.register(cx.pane, s, {
 				changed = function(st: State, line: any)

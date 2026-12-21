@@ -61,7 +61,7 @@ export type ConfirmOpts = {
 export type FileHeaderOpts = {
 	path: string, old_path: string?, status: string?, additions: number?, deletions: number?,
 	thread_count: number?, viewed: boolean, folded: boolean?, foldable: boolean?,
-	full_file: boolean?, pager: { index: number, total: number }?,
+	full_file: boolean?, compact: boolean?, pager: { index: number, total: number }?,
 	read_only: boolean, icon: string?, key: string?,
 }
 
@@ -268,6 +268,10 @@ local function suggestion(t: model.Thread, text: string): Node
 	return ui.node("diff", { text = patch, path = t.anchor.path or "patch" })
 end
 
+local function thread_icon(t: model.Thread): string
+	return if t.status == "resolved" then "check" elseif t.author == "agent" then "sparkle" else "message"
+end
+
 function M.thread_card(t: model.Thread, opts: ThreadOpts): Node
 	local key = (opts.key_prefix or "t-") .. t.id
 	local id = "=" .. t.id
@@ -370,7 +374,7 @@ function M.thread_card(t: model.Thread, opts: ThreadOpts): Node
 		key = key, selected = opts.selected, head = head,
 		["end"] = (opts.parent_id or "main") .. "." .. key .. ".tools",
 		tone = if t.severity == "blocking" and t.status ~= "resolved" then "error" elseif t.outdated then "warning" else "neutral",
-		icon = if t.author == "agent" then "sparkle" else "message",
+		icon = thread_icon(t),
 		role = if t.author == "agent" then "trv-card trv-agent" else "trv-card",
 		actions = { click = "select" .. id, menu = menu_items },
 	}, children)
@@ -453,12 +457,10 @@ function M.thread_list(threads: { model.Thread }, opts: ThreadListOpts): Node
 			table.insert(label, ui.span(" · new", "accent"))
 		elseif t.status == "draft" then
 			table.insert(label, ui.span(" · draft", "muted"))
-		elseif t.status == "resolved" then
-			table.insert(label, ui.span(" · ✓", "success"))
 		end
 		table.insert(items, ui.node("item", {
 			key = "thread:" .. t.id,
-			icon = if t.author == "agent" then "sparkle" else "message",
+			icon = thread_icon(t),
 			label = label,
 			value = { ui.span(model.short_location(t.anchor), "muted mono") },
 			title = (t.anchor.path or "review") .. " · " .. model.summary(t),
@@ -526,12 +528,16 @@ function M.file_header(opts: FileHeaderOpts): Node
 	end
 	table.insert(left, ui.node("icon", { name = opts.icon or model.file_icon(opts.path), tone = "muted" }))
 	local label = if opts.old_path and opts.old_path ~= opts.path then (opts.old_path .. " → " .. opts.path) else opts.path
-	table.insert(left, ui.text({ ui.span(label, "mono strong") }))
+	table.insert(left, M.keyed(ui.text({ ui.span(label, "mono strong") }), "path", {
+		role = "trv-file-path", title = label,
+	}))
 	if opts.additions and opts.additions > 0 then
-		table.insert(left, ui.text({ ui.span("+" .. tostring(opts.additions), "success mono") }))
+		table.insert(left, M.keyed(ui.text({ ui.span("+" .. tostring(opts.additions), "success mono") }),
+			"additions", { role = "trv-count" }))
 	end
 	if opts.deletions and opts.deletions > 0 then
-		table.insert(left, ui.text({ ui.span("-" .. tostring(opts.deletions), "error mono") }))
+		table.insert(left, M.keyed(ui.text({ ui.span("-" .. tostring(opts.deletions), "error mono") }),
+			"deletions", { role = "trv-count" }))
 	end
 	if opts.thread_count and opts.thread_count > 0 then
 		table.insert(left, ui.badge(tostring(opts.thread_count), "accent"))
@@ -556,7 +562,7 @@ function M.file_header(opts: FileHeaderOpts): Node
 		title = "Open in editor (o)",
 	}))
 	if opts.full_file ~= nil then
-		table.insert(right, small("Full file", "toggle_full_file", {
+		table.insert(right, small(if opts.compact then "" else "Full file", "toggle_full_file", {
 			icon = "expand",
 			on = opts.full_file,
 			title = "Show entire file with diffs inline (w)",
@@ -579,8 +585,8 @@ function M.file_header(opts: FileHeaderOpts): Node
 		align = "center",
 		gap = "sm",
 	}, {
-		ui.node("row", { gap = "sm", align = "center", wrap = false }, left),
-		ui.node("row", { gap = "xs", align = "center", wrap = false }, right),
+		ui.node("row", { role = "trv-file-left", gap = "sm", align = "center", wrap = false }, left),
+		ui.node("row", { role = "trv-file-right", gap = "xs", align = "center", wrap = false }, right),
 	})
 end
 
@@ -646,7 +652,13 @@ function M.help_layer(mode: "git" | "doc"): Node
 		for _, r in group.rows do table.insert(rows, row(r.keys, r.doc)) end
 		table.insert(sections, ui.section(group.group, { ui.kv(rows) }))
 	end
-	table.insert(sections, ui.section("Tern", { ui.kv({ row("⌘P", "Quick open"), row("⇧⌘F", "Search in files"), row("⇧⌘⏎", "Zoom pane") }) }))
+	table.insert(sections, ui.section("Tern", { ui.kv({
+		row("⌘P", "Quick open"),
+		row("⇧⌘F", "Search in files"),
+		row("⇧⌘⏎", "Zoom pane"),
+		row("⌃⌥⌘C", "Comment from any file"),
+		row("o -> F12", "Open in editor for LSP go-to-definition"),
+	}) }))
 	table.insert(sections, ui.node("row", { justify = "end" }, { small("Close", "help", { keys = { "escape" } }) }))
 	local card = ui.card("Review keys", { ui.node("scroll", { max = { h = "24lines" } }, sections) }, { icon = "help" })
 	return ui.col({ ui.node("overlay", { key = "help", anchor = "center", size = "md", modal = true }, { card }) })

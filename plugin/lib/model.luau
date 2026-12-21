@@ -469,6 +469,39 @@ function M.step(ordered: { Thread }, current: string?, dir: number, pred: (Threa
 	return nil
 end
 
+function M.change_runs(rows: { { kind: string, lk: string? } }): { number }
+	local runs: { number } = {}
+	local in_run = false
+	for i, row in rows do
+		local changed = row.kind == "line" and (row.lk == "add" or row.lk == "del")
+		if changed and not in_run then
+			table.insert(runs, i)
+		end
+		in_run = changed
+	end
+	return runs
+end
+
+function M.step_change(runs: { number }, cursor: number, dir: number): number?
+	if #runs == 0 then
+		return nil
+	end
+	if dir > 0 then
+		for _, start in runs do
+			if start > cursor then
+				return start
+			end
+		end
+		return runs[1]
+	end
+	for i = #runs, 1, -1 do
+		if runs[i] < cursor then
+			return runs[i]
+		end
+	end
+	return runs[#runs]
+end
+
 -- Position of `id` among the threads passing `pred`: (index, count).
 function M.position(ordered: { Thread }, id: string?, pred: (Thread) -> boolean): (number, number)
 	local idx, count = 0, 0
@@ -828,6 +861,7 @@ export type KeyRow = { keys: string, group: string, doc: string, git: string }
 
 M.KEYS = {
 	{ keys = "j / k", group = "Move", doc = "Next / previous thread", git = "Move line cursor down / up" },
+	{ keys = "F7 / ⇧F7", group = "Move", doc = "", git = "Next / previous change (⌥↓/⌥↑)" },
 	{ keys = "n / N", group = "Move", doc = "Next / previous agent or unread thread", git = "Next / previous agent or unread thread" },
 	{ keys = "J / K", group = "Move", doc = "Next / previous file", git = "Next / previous file" },
 	{ keys = "u", group = "Move", doc = "Next unviewed file", git = "Next unviewed file" },
