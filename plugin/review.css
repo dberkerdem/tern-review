@@ -6,10 +6,6 @@
   border-left: 2px dashed var(--accent-border);
 }
 
-[data-surface^="plugin.tern-review."] [data-role="trv-selected"]:not(.selected) {
-  box-shadow: var(--row-focus);
-}
-
 [data-surface^="plugin.tern-review."] [data-role="trv-count"] {
   white-space: nowrap;
   flex-shrink: 0;
@@ -44,6 +40,11 @@
 
 [data-surface^="plugin.tern-review."] [data-role="trv-file-right"] {
   flex-shrink: 0;
+}
+
+[data-surface="plugin.tern-review.review-git"] [data-role="trv-side-sep"] {
+  padding-top: 8px;
+  box-shadow: inset 0 1px 0 var(--l1);
 }
 
 [data-surface="plugin.tern-review.review-git"] [data-role="trv-file-sec"] {

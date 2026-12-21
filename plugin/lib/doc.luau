@@ -44,6 +44,7 @@ export type State = {
 	filter: model.Filter,
 	sidebar_override: boolean?,
 	side_tab: "files" | "threads",
+	only_unviewed: boolean,
 	split_sizes: { number },
 	open_dirs: { [string]: boolean },
 	help: boolean,
@@ -501,7 +502,11 @@ local function verb(s: State, name: string, id: string?)
 	elseif name == "reopen" and t and s.rv then
 		write(s, { "thread", "reopen", s.rv, t.id })
 	elseif name == "apply" and t and s.rv then
-		write(s, { "thread", "apply", s.rv, t.id })
+		write(s, { "thread", "apply", s.rv, t.id }, nil, function(out)
+			if out ~= nil then
+				s.cx:toast("info", "Applied suggestion" .. (if t and t.anchor.path then " to " .. t.anchor.path else ""))
+			end
+		end)
 	elseif name == "severity" and t and s.rv then
 		write(s, { "thread", "severity", s.rv, t.id, "--severity", model.next_severity(t.severity) })
 	elseif name == "delete" then
@@ -998,19 +1003,31 @@ local function view(s: State, _cx: BlockCx): BlockView
 				selected = s.sel, colors = colors, key = "threads", parent_id = "main.split.side",
 			}))
 		else
+			table.insert(side, ui_kit.viewed_meter(r.counts.files_viewed, r.counts.files_total, "next_unviewed", {
+				only_unviewed = s.only_unviewed,
+				action = "toggle_unviewed",
+			}))
 			local entries: { model.FileEntry } = {}
 			for _, d in docs do
-				table.insert(entries, { path = d.path, viewed = d.viewed == true })
+				if not s.only_unviewed or not d.viewed then
+					table.insert(entries, { path = d.path, viewed = d.viewed == true })
+				end
 			end
-			local folders = model.build_file_tree(entries, threads(s), s.filter)
-			ensure_open_dirs(folders, s.open_dirs)
-			table.insert(side, ui_kit.viewed_meter(r.counts.files_viewed, r.counts.files_total, "next_unviewed"))
-			table.insert(side, ui_kit.file_tree(folders, {
-				active_path = current_path(s),
-				open_dirs = s.open_dirs,
-				key = "files",
-				parent_id = "main.split.side",
-			}))
+			if s.only_unviewed and #entries == 0 then
+				table.insert(side, ui_kit.empty_state({
+					variant = "inline", icon = "check", title = "All files viewed",
+					action_label = "Show all", action_id = "toggle_unviewed",
+				}))
+			else
+				local folders = model.build_file_tree(entries, threads(s), s.filter)
+				ensure_open_dirs(folders, s.open_dirs)
+				table.insert(side, ui_kit.file_tree(folders, {
+					active_path = current_path(s),
+					open_dirs = s.open_dirs,
+					key = "files",
+					parent_id = "main.split.side",
+				}))
+			end
 		end
 		local doc_sidebar = ui.node("col", { key = "side", gap = "xs" }, side)
 		table.insert(main_nodes, ui.node("split", {
@@ -1146,7 +1163,9 @@ local function event(s: State, ev: UiEvent, cx: BlockCx)
 			save_compose(s)
 			return
 		end
-		local safe = name == "select" or name == "collapse" or name == "toggle" or name == "copy" or name == "open" or name == "help" or name == "filter" or name == "agent_next" or name == "agent_prev"
+		local safe = name == "select" or name == "collapse" or name == "toggle" or name == "copy"
+			or name == "open" or name == "help" or name == "filter" or name == "toggle_unviewed"
+			or name == "agent_next" or name == "agent_prev"
 		if read_only(s) and not safe then
 			return
 		end
@@ -1180,6 +1199,8 @@ local function event(s: State, ev: UiEvent, cx: BlockCx)
 			new_comment(s, nil, nil, nil, nil)
 		elseif name == "file_comment" and val then
 			new_comment(s, val, nil, nil, nil)
+		elseif name == "toggle_unviewed" then
+			s.only_unviewed = not s.only_unviewed
 		elseif name == "toggle_viewed" and val then
 			toggle_file_viewed(s, val)
 		else
@@ -1228,6 +1249,7 @@ function M.define()
 				filter = "all",
 				sidebar_override = sidebar_override,
 				side_tab = side_tab,
+				only_unviewed = type(saved) == "table" and saved.only_unviewed == true,
 				split_sizes = split_sizes,
 				open_dirs = {},
 				help = false,
@@ -1306,6 +1328,7 @@ function M.define()
 			return {
 				sidebar = s.sidebar_override,
 				side_tab = s.side_tab,
+				only_unviewed = s.only_unviewed,
 				split_sizes = s.split_sizes,
 			}
 		end,

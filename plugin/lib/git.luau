@@ -923,7 +923,11 @@ local function verb(s: State, name: string, id: string?)
 	elseif name == "reopen" and t and s.rv then
 		write(s, { "thread", "reopen", s.rv :: string, t.id })
 	elseif name == "apply" and t and s.rv then
-		write(s, { "thread", "apply", s.rv :: string, t.id })
+		write(s, { "thread", "apply", s.rv :: string, t.id }, nil, function(out)
+			if out ~= nil then
+				s.cx:toast("info", "Applied suggestion" .. (if t and t.anchor.path then " to " .. t.anchor.path else ""))
+			end
+		end)
 	elseif name == "severity" and t and s.rv then
 		write(s, { "thread", "severity", s.rv :: string, t.id, "--severity", model.next_severity(t.severity) })
 	elseif name == "delete" and t and s.rv then
@@ -1412,6 +1416,24 @@ local function build_view(s: State): (any, string?, string?)
 				{ id = "commits", label = "Commits", badge = tostring(#commits) },
 			},
 		}),
+		ui.button("", {
+			key = "split-toggle",
+			icon = "split",
+			size = "sm",
+			variant = "quiet",
+			on = s.split_mode,
+			title = if s.split_mode then "Switch to unified diff" else "Switch to side-by-side diff",
+			actions = { click = "toggle_split" },
+		}),
+		ui.button("", {
+			key = "layout-toggle",
+			icon = "files",
+			size = "sm",
+			variant = "quiet",
+			on = not s.single_file,
+			title = if s.single_file then "Show all files on one page (m)" else "Show one file at a time (m)",
+			actions = { click = "toggle_layout" },
+		}),
 	}
 	if s.since and s.scope ~= "working" then
 		table.insert(bar_left, ui.button("Since last look ×", {
@@ -1836,10 +1858,14 @@ local function build_view(s: State): (any, string?, string?)
 						value = value,
 					}))
 				end
+				table.insert(side_kids, ui.text({ ui.span("Commits", "muted") }))
 				table.insert(side_kids, ui.node("list", {
 					key = "commits",
 					selected = "main.split.side.commits.c" .. tostring(s.commit),
 				}, commit_items))
+				table.insert(side_kids, ui_kit.keyed(ui.text({ ui.span("Changed files", "muted") }), "changed-files", {
+					role = "trv-side-sep",
+				}))
 			end
 
 			if s.only_unviewed and counts.files_viewed == #files then
@@ -2008,6 +2034,7 @@ local function event(s: State, ev: any, cx: BlockCx)
 		or name == "goto"
 		or name == "layout_single"
 		or name == "layout_all"
+		or name == "toggle_layout"
 		or name == "toggle_full_file"
 		or name == "commit_prev"
 		or name == "commit_next"
@@ -2018,6 +2045,7 @@ local function event(s: State, ev: any, cx: BlockCx)
 		or name == "toggle_sidebar"
 		or name == "mode_unified"
 		or name == "mode_split"
+		or name == "toggle_split"
 		or name == "toggle_wrap"
 		or name == "toggle_syntax"
 		or name == "toggle_fold_viewed"
@@ -2057,6 +2085,8 @@ local function event(s: State, ev: any, cx: BlockCx)
 		step_file(s, if name == "prev_file" then -1 else 1)
 	elseif name == "layout_single" or name == "layout_all" then
 		set_layout(s, name == "layout_single")
+	elseif name == "toggle_layout" then
+		set_layout(s, not s.single_file)
 	elseif name == "toggle_full_file" then
 		toggle_full_file(s)
 	elseif name == "toggle_sidebar" then
@@ -2071,6 +2101,8 @@ local function event(s: State, ev: any, cx: BlockCx)
 		s.split_mode = false
 	elseif name == "mode_split" then
 		s.split_mode = true
+	elseif name == "toggle_split" then
+		s.split_mode = not s.split_mode
 	elseif name == "toggle_wrap" then
 		s.wrap = not s.wrap
 	elseif name == "toggle_syntax" then
