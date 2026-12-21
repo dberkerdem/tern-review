@@ -38,7 +38,7 @@ Needs Tern, `git`, and (to build from source) a Rust toolchain.
    trv skill print --text > ~/.agents/skills/tern-review/SKILL.md
    ```
 
-Check it works: `trv review create --doc README.md` in any git repo, then `trv review open`.
+Check it works: in Tern, open a Markdown file of any git repo and press ⌥⌘R.
 
 ## What it does
 
@@ -104,14 +104,14 @@ trv thread add rv_42 --key null-check-login --sha 9c1e --file src/auth.rs \
     --side new --lines 40-44 --severity blocking --source reviewer-agent \
     --body "login() unwraps a missing user"
 # Human opens the review in Tern:
-trv review open rv_42
+tern open .tern-review/rv_42.review
 ```
 
 **Optional cleanup hook.** If you use Worktrunk, a `post-remove` hook can run `trv prune --keep 30d` after removing a worktree.
 
 ### Requirements on `PATH`
 
-The plugin needs `git` on the `PATH` that Tern's daemon sees (`trv` runs it), and finds `trv` itself through the login shell or its `cli_path` setting. It never runs `tern`: it talks to Tern through the plugin API. Only `trv review open`, run from a shell or an agent, starts `tern open`; inside a Tern pane it uses the running Tern (`TERN_EXE`), elsewhere `tern` must be on `PATH`.
+The plugin needs `git` on the `PATH` that Tern's daemon sees (`trv` runs it), and finds `trv` itself through the login shell or its `cli_path` setting. Neither the plugin nor `trv` runs `tern`; a script or agent opens a review with `tern open <repo>/.tern-review/rv_42.review`.
 
 ## What ships
 

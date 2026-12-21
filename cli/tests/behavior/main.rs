@@ -650,43 +650,21 @@ fn text_mode_prints_lists_as_rows() {
     assert_eq!((q.code, q.stdout.as_str()), (0, ""));
 }
 
-// ---------- review open ----------
+// ---------- review path ----------
 
 #[test]
-fn review_open_runs_tern_and_recreates_a_missing_pointer() {
-    let mut env = Env::new();
+fn review_path_recreates_a_missing_pointer() {
+    let env = Env::new();
     let repo = env.repo("r");
     let rv = env.doc_review(&repo, "a.md", "a\n");
-    let bin = env.root().join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let log = env.root().join("tern.log");
-    let script = bin.join("tern");
-    std::fs::write(&script, format!("#!/bin/sh\necho \"$@\" >> '{}'\n", log.display())).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
-    env.extra_env.push(("PATH".into(), path));
     let pointer = repo.join(".tern-review").join(format!("{rv}.review"));
+    let j = env.trv(&["review", "path", &rv]).ok();
+    assert_eq!(j["recreated"], false);
     std::fs::remove_file(&pointer).unwrap();
-    let o = env.trv(&["review", "open", &rv]);
+    let o = env.trv(&["review", "path", &rv]);
     let j = o.ok();
     assert_eq!(j["recreated"], true);
-    assert!(pointer.is_file());
+    let got = std::path::Path::new(j["pointer"].as_str().unwrap()).canonicalize().unwrap();
+    assert_eq!(got, pointer.canonicalize().unwrap());
     assert!(o.stderr.contains("note: pointer file was missing"));
-    assert_eq!(std::fs::read_to_string(&log).unwrap().trim(), format!("open {}", pointer.display()));
-
-    let mut env2 = Env::new();
-    env2.extra_env.push(("PATH".into(), "/usr/bin:/bin".into()));
-    let repo2 = env2.repo("r");
-    let rv2 = env2.doc_review(&repo2, "a.md", "a\n");
-    let e = env2.trv(&["review", "open", &rv2]).fails(1);
-    assert!(e["error"].as_str().unwrap().contains("'tern'"));
-
-    // Inside a Tern pane the running Tern (TERN_EXE) opens it, with no tern on PATH.
-    env2.extra_env.push(("TERN_EXE".into(), script.display().to_string()));
-    env2.trv(&["review", "open", &rv2]).ok();
-    assert!(std::fs::read_to_string(&log).unwrap().contains(&format!("{rv2}.review")));
 }

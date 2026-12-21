@@ -220,7 +220,7 @@ pub struct ReviewRefreshed {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct ReviewOpened {
+pub struct ReviewPath {
     pub review: String,
     pub pointer: String,
     /// The pointer file was missing and was written again.
@@ -409,7 +409,7 @@ pub const COMMAND_PAYLOADS: &[(&str, &str)] = &[
     ("review create", "ReviewCreated"),
     ("review list", "ReviewList"),
     ("review show", "ReviewShow"),
-    ("review open", "ReviewOpened"),
+    ("review path", "ReviewPath"),
     ("review refresh", "ReviewRefreshed"),
     ("review close", "ReviewOne"),
     ("review reopen", "ReviewOne"),
@@ -450,7 +450,7 @@ pub fn payload_schemas() -> Vec<(&'static str, Value)> {
         ("ReviewCreated", s::<ReviewCreated>()),
         ("ReviewList", s::<ReviewList>()),
         ("ReviewShow", s::<ReviewShow>()),
-        ("ReviewOpened", s::<ReviewOpened>()),
+        ("ReviewPath", s::<ReviewPath>()),
         ("ReviewRefreshed", s::<ReviewRefreshed>()),
         ("ReviewOne", s::<ReviewOne>()),
         ("ReviewRemoved", s::<ReviewRemoved>()),

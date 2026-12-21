@@ -110,7 +110,7 @@ Block kinds are always written fully qualified: `tern-review.review-doc`, `tern-
 
 Settings (plugin, `tern.kv`):
 - `cli_path`: default found once through the login shell's `PATH`, because Tern's daemon may not have `~/.cargo/bin` or `~/.local/bin`; a clear toast when the binary is missing.
-- `git` must be on the `PATH` Tern's daemon sees; a missing program produces a clear error naming it. The plugin never runs `tern`. `trv review open` (shells and agents) runs `$TERN_EXE open`, else `tern open`.
+- `git` must be on the `PATH` Tern's daemon sees; a missing program produces a clear error naming it. Neither the plugin nor `trv` runs `tern`; scripts and agents open a review with `tern open <pointer>`.
 - Everything else (`store.path`, `review.severity`, `agent.default_command`, limits) is a `trv config` setting in `DATA/config.toml`, so the plugin and agents read one source.
 
 ### 2.2 CLI (`trv`)

@@ -103,8 +103,8 @@ pub enum ReviewVerb {
     },
     /// Record the newest commit as the reviewer's last look (reviewer only, code reviews).
     Seen { rv: Option<String> },
-    /// Open the review in Tern (writes a missing pointer file again).
-    Open { rv: Option<String> },
+    /// Path of the review's pointer file for `tern open` (writes it again when missing).
+    Path { rv: Option<String> },
     /// Re-anchor threads to the current files or commits.
     Refresh { rv: Option<String> },
     /// Close a review as approved or closed (reviewer only).
@@ -154,9 +154,9 @@ fn review(run: &Run, verb: ReviewVerb, notes: &mut Vec<String>) -> Result<Value>
             let row = review::resolve(&mut ctx, rv.as_deref())?;
             to_value(review::seen(&mut ctx, &row)?)
         }
-        ReviewVerb::Open { rv } => {
+        ReviewVerb::Path { rv } => {
             let row = review::resolve(&mut ctx, rv.as_deref())?;
-            to_value(review::open(&mut ctx, &row)?)
+            to_value(review::path(&mut ctx, &row)?)
         }
         ReviewVerb::Refresh { rv } => {
             let row = review::resolve(&mut ctx, rv.as_deref())?;

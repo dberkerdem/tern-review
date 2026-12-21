@@ -804,7 +804,9 @@ fn remove_pointer(p: &Path) {
     }
 }
 
-pub fn open(ctx: &mut Ctx, row: &ReviewRow) -> Result<ReviewOpened> {
+/// The review's pointer file, written again when it is missing; `tern open`
+/// takes this path.
+pub fn path(ctx: &mut Ctx, row: &ReviewRow) -> Result<ReviewPath> {
     let pointer = row.pointer(ctx.data());
     let recreated = !pointer.exists();
     if recreated {
@@ -817,14 +819,7 @@ pub fn open(ctx: &mut Ctx, row: &ReviewRow) -> Result<ReviewOpened> {
         write_pointer(ctx, row)?;
         ctx.notes.push(format!("pointer file was missing; wrote {}", pointer.display()));
     }
-    let p = pointer.to_string_lossy().into_owned();
-    // Inside a Tern pane, TERN_EXE names the running Tern, so no PATH lookup is needed.
-    let tern = std::env::var("TERN_EXE").unwrap_or_else(|_| "tern".to_string());
-    let out = crate::exec::run(&tern, &["open", &p], None, None, ctx.git.timeout)?;
-    if !out.success {
-        return Err(TrvError::internal(format!("tern open failed: {}", out.stderr_str())));
-    }
-    Ok(ReviewOpened { review: row.rv(), pointer: p, recreated })
+    Ok(ReviewPath { review: row.rv(), pointer: pointer.to_string_lossy().into_owned(), recreated })
 }
 
 pub fn parse_keep(raw: &str) -> Result<u32> {

@@ -60,7 +60,7 @@ trv review list --file docs/design.md                           # active reviews
 trv thread add rv_42 --key null-check-login --sha 9c1e --file src/auth.rs --side new --lines 40-44 \
     --severity blocking --source reviewer-agent --body "login() unwraps a missing user"
 trv thread add rv_43 --as reviewer --file docs/design.md --range 120-168 --body-file -
-trv review open rv_42                                           # open the review in Tern
+trv review path rv_42                                           # pointer file; open it with `tern open`
 trv thread list rv_42 --waiting                                 # what the agent must answer
 trv thread list rv_42 --author agent --status open --severity blocking
 trv thread reply rv_42 c3 --outcome fixed --body "added a guard and a test"
@@ -87,7 +87,7 @@ Document reviews: inside git, the review `root` is `git rev-parse --show-topleve
 
 Code reviews: `--base` defaults to `review.default_base`, else `git symbolic-ref --short refs/remotes/origin/HEAD`; if both are missing, exit `2` with hint `--base`. `head` stores the current branch name, or the sha when detached.
 
-Pointer files: only `trv review open` recreates a missing pointer file (with a note on stderr); no other command writes one after create.
+Pointer files: only `trv review path` recreates a missing pointer file (with a note on stderr); no other command writes one after create. `trv` never starts Tern: open a review with `tern open <pointer>`, which `review create` and `review path` print.
 
 ### 2.5 Who may do what
 
@@ -120,7 +120,7 @@ Everything is open to both `reviewer` and `agent`, except these reviewer-only ve
 - **Fields**: `snake_case`; timestamps RFC 3339 UTC (stored as unix ms UTC in SQLite); ids are strings (`rv_42`, `c3`, `m17`); enums are lowercase words.
 - **Stability**: payloads carry no version field; the contract version is `trv schema`'s `contract_version`, bumped on any breaking change.
 - **Broken pipes**: `trv thread list | head -1` exits cleanly.
-- **Progress** (only `review open`, `watch`): stderr, never mixed with stdout data.
+- **Progress** (only `watch`): stderr, never mixed with stdout data.
 - **Text mode**: an object prints as `key: value` lines; a list prints one item per line with fixed columns per item type. Errors print `error: ...` and `hint: ...` lines.
 - **Lists** have no default limit. `--limit N` and `--cursor C` are optional; a list cut by `--limit` returns `next_cursor`. `review show` never pages.
 
