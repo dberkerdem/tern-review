@@ -103,6 +103,9 @@ fn resolve_anchor(ctx: &Ctx, row: &ReviewRow, a: &AddArgs) -> Result<(NewAnchor,
             if !text_flags {
                 return Ok((NewAnchor { kind: AnchorKind::File, path: Some(path), ..NewAnchor::review() }, None));
             }
+            if crate::text::is_media(&path) {
+                return Err(TrvError::invalid(format!("{path} is a media file; comment on the whole file (drop --quote and --range)")));
+            }
             let current = read_doc(&row.root, &path)?.ok_or_else(|| TrvError::not_found(format!("file '{path}' no longer exists")))?;
             let (quote, at) = match (&a.quote, &a.range) {
                 (Some(q), _) => (q.clone(), anchor::from_quote(&current, q, a.occurrence, &path)?),

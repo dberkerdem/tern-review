@@ -87,6 +87,13 @@ do
 	eq(model.normalize_offset("plain\ntext", 6), 6, "LF only unchanged")
 end
 
+-- Media files by extension, any case; dotted folders do not count.
+do
+	eq(model.is_media("img/Shot.PNG"), true, "upper-case png is media")
+	eq(model.is_media("a.v2/readme"), false, "dot in a folder name is not an extension")
+	eq(model.is_media("notes.md"), false, "markdown is text")
+end
+
 -- Block ranges and line ranges.
 do
 	local a, b = model.block_range(100, 120, 3, 8)

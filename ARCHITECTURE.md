@@ -72,18 +72,25 @@ id = "tern-review"
 name = "Review"
 host = "host.luau"
 window = "window.luau"
+styles = ["review.css"]
+icon = "mark"
+
+[icons]                         # own SVG icons (at most 8)
+mark = "icons/mark.svg"
+doc-review = "icons/doc-review.svg"
+code-review = "icons/code-review.svg"
 
 [[blocks]]
 id = "review-doc"
 title = "Review (document)"
+icon = "doc-review"
 palette = false
 
 [[blocks]]
 id = "review-git"
 title = "Review (code)"
+icon = "code-review"
 palette = false
-
-styles = ["review.css"]
 ```
 
 No `[ui.*]` entry: a package with any UI entry mounts a UI bundle for every one of its blocks, and the block's host `view` is then ignored. Both blocks are host views.
@@ -97,7 +104,7 @@ Block kinds are always written fully qualified: `tern-review.review-doc`, `tern-
 | Watcher manager | Host | Counts open review blocks in `init` and `unmount`; starts `trv watch` on the first, sends `watch` / `unwatch`, closes stdin after the last. |
 | CLI runner | Host | `tern.process.run({cli, ...}, {stdin = json})` with no shell; free text always travels in stdin, never in argv. Errors become toasts. |
 | Routes | Window | `tern.route.open` for `*.review` pointer files (section 7.1), and for `*.md` files only when `review.open_markdown` is on (section 7.3). `tern.route.link` for `tern-review://` links from review blocks (section 6). |
-| Commands | Window | "Review: comment" (⌃⌥⌘C) and "Review: this file" (⌥⌘R), both on the focused file block (section 7.3). Palette: "Review: open..." (picker of reviews for the focused pane's checkout, from `trv review list`), "Review: close", "Review: copy thread reference". |
+| Commands | Window | "Review: comment" (⌃⌥⌘C) and "Review: this file" (⌥⌘R), both on the focused file block (section 7.3). Palette: "Review: start code review" (`trv review create --reuse` in the focused pane's folder; asks for a base when `trv` has none), "Review: open..." (picker of reviews for the focused pane's checkout, from `trv review list`), "Review: close", "Review: copy thread reference". |
 | Overrides | Window | `open_file` (⌘P and ⌘O) in any review block (section 7.6). |
 | Agent asks & highlights | Window | Picks the agent and calls `cx.agents:ask` (section 6). Applies `review-doc` highlights with `cx.session:annotate`, handles highlight clicks (`annotation` event), and reads `cx.session:selection()` on `c` (section 7.3b). |
 

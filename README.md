@@ -66,7 +66,9 @@ Document review comes first; code review second.
 - Each thread card has Resolve/Reopen, Ask and Collapse buttons; the keys do the same.
 - Inline thread cards directly under the text they belong to (resolved threads start collapsed); plain keys: `j`/`k` move (threads in docs, line cursor in diffs), `⇧↑`/`⇧↓` extend line selection in diffs, `n`/`N` next/previous agent thread across files and commits (with header buttons and an `agent 3/11` counter), `x`/`X` collapse/expand one or all threads, `J`/`K` files, `[`/`]` commits, `c` comment on selection, `Enter` focus reply field (`Enter` or `Esc` with text saves a draft; `⇧Enter` new line; `d` deletes a draft), `t` cycle severity (new comments start as `question`), `r`/`R` resolve/reopen, `a` ask agent, `o` open in editor, `y` copy ref, `f` filter (`all`, `agent`, `open`, `blocking`), `v` mark viewed, `s` send round, `h`/`?` help popup.
 - Mark a file viewed; the mark clears if the file changes.
-- See what changed since your last look (later).
+- Images, PDFs, audio and video: review one as a document (file comments only); changed ones in a code review show old and new side by side.
+- Text files that are not Markdown show as code, 50 lines per block.
+- See only the commits since your last look ("Since last look" in a code review).
 - Live updates: agent replies, edits to the document, and new commits show up without reloading.
 
 ### Tern integration
@@ -75,6 +77,7 @@ Document review comes first; code review second.
 - ⌘P inside a review jumps to a file of the review; outside, it works as usual.
 - ⇧⌘F searches the reviewed repo.
 - Open a review from the palette, a shortcut, or `tern open <repo>/.tern-review/rv_42.review` from any script.
+- Start a code review from the palette (⌘K, "Review: start code review"): it compares the focused pane's branch with the default base, asks for a base when there is none, and reuses an open review of that branch.
 - Questions go to the agent working in the repo, or to a pinned agent command set with `trv review create --agent-command ...` or `trv review pin RV --command ...`.
 - Annotate any Markdown file right after opening it in Tern: select text (or not) and press **⌃⌥⌘C**. The first comment creates the review; just reading writes nothing.
 - **⌥⌘R** ("Review this file") opens the inline review beside the file, creating it if needed.

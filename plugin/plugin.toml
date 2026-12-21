@@ -3,17 +3,24 @@ id = "tern-review"
 name = "Review"
 version = "0.1.0"
 description = "Review documents and code with agents: inline threads, rounds, and asks."
-icon = "message-square"
+icon = "mark"
 host = "host.luau"
 window = "window.luau"
 styles = ["review.css"]
 
+[icons]
+mark = "icons/mark.svg"
+doc-review = "icons/doc-review.svg"
+code-review = "icons/code-review.svg"
+
 [[blocks]]
 id = "review-doc"
 title = "Review (document)"
+icon = "doc-review"
 palette = false
 
 [[blocks]]
 id = "review-git"
 title = "Review (code)"
+icon = "code-review"
 palette = false

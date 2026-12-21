@@ -30,10 +30,10 @@ local function decode(text: string): any
 	return if ok then v else nil
 end
 
-function M.run(args: { string }, stdin: string?, cb: (any, Err?) -> ())
+function M.run(args: { string }, stdin: string?, cb: (any, Err?) -> (), cwd: string?)
 	local argv = M.argv(args)
 	local ok, err = pcall(function()
-		tern.process.run(argv, { stdin = stdin, timeout_ms = TIMEOUT_MS }, function(r: ProcessResult)
+		tern.process.run(argv, { stdin = stdin, timeout_ms = TIMEOUT_MS, cwd = cwd }, function(r: ProcessResult)
 		if r.timed_out then
 			cb(nil, { kind = "busy", error = "trv " .. table.concat(args, " ") .. " timed out", code = 3 })
 			return

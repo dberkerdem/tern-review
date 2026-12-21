@@ -67,6 +67,21 @@ tern.on("message", function(ev, cx)
 			ev:reply((if err then { error = err.error } else { reviews = tern.json.array(out.reviews) }) :: any)
 		end)
 		return nil
+	elseif op == "start_code" then
+		local args = { "review", "create", "--reuse" }
+		if type(data.base) == "string" then
+			table.insert(args, "--base")
+			table.insert(args, data.base)
+		end
+		trv.run(args, nil, function(out, err)
+			if err then
+				local needs_base = err.hint ~= nil and string.find(err.hint, "--base", 1, true) ~= nil
+				ev:reply({ error = err.error, needs_base = needs_base } :: any)
+			else
+				ev:reply({ review = out.id, pointer = out.review.pointer } :: any)
+			end
+		end, data.cwd)
+		return nil
 	elseif op == "pending" then
 		shared.set_pending(data.path, data.from, data.to)
 		return true

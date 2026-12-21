@@ -865,6 +865,19 @@ local function split_node(f: any): Node
 	return ui.node("diff", { key = "split", hunks = hunks, path = f.path, mode = "split" })
 end
 
+-- A changed image (or PDF, audio, video): old and new side by side, read from git.
+local function media_pair(s: State, f: any, sha: string, key: string): Node
+	local root = s.data.review.root
+	local kids: { Node } = {}
+	if f.status ~= "added" then
+		table.insert(kids, ui.node("media", { key = "old", path = root .. "/" .. (f.old_path or f.path), rev = sha .. "^", link = key }))
+	end
+	if f.status ~= "deleted" then
+		table.insert(kids, ui.node("media", { key = "new", path = root .. "/" .. f.path, rev = sha, link = key }))
+	end
+	return keyed(ui.row(kids), key)
+end
+
 local function view(s: State, _cx: BlockCx): any
 	if s.gone then
 		return { main = ui.col({ ui.card("Review not found", { ui.text("This review was removed. Press any key to close.") }, { tone = "warning" }) }) }
@@ -908,11 +921,12 @@ local function view(s: State, _cx: BlockCx): any
 					ui.badge(if v then "viewed" else "not viewed", if v then "success" else "muted"),
 				}), "h"),
 			}
-			if s.split and s.diff then
-				local f = (s.diff :: { any })[file_i]
-				if f then
-					table.insert(file_kids :: { Node }, split_node(f))
-				end
+			local f = s.diff and (s.diff :: { any })[file_i]
+			if f and s.diff_sha and model.is_media(f.path) then
+				table.insert(file_kids :: { Node }, media_pair(s, f, s.diff_sha :: string, "m" .. tostring(file_i)))
+			end
+			if s.split and f then
+				table.insert(file_kids :: { Node }, split_node(f))
 			end
 		elseif file_kids then
 			local kids = file_kids :: { Node }

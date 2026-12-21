@@ -64,6 +64,8 @@ pub struct Document {
     pub position: i64,
     pub hash: String,
     pub viewed: bool,
+    /// An image, PDF, audio or video file: shown as is, with no blocks; only file comments.
+    pub media: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocks: Option<Vec<Block>>,
 }

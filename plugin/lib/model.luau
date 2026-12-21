@@ -182,6 +182,17 @@ function M.normalize_offset(raw: string, offset: number): number
 	return math.max(0, offset - skip - crs)
 end
 
+local MEDIA = {}
+for _, e in { "png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico", "svg", "tif", "tiff", "heic", "pdf", "mp4", "mov", "webm", "mp3", "wav", "ogg", "m4a", "flac", "glb", "gltf", "stl" } do
+	MEDIA[e] = true
+end
+
+-- Files shown as pictures or players, by extension (same list as `trv`).
+function M.is_media(path: string): boolean
+	local ext = string.match(path, "%.([^./]+)$")
+	return ext ~= nil and MEDIA[string.lower(ext)] == true
+end
+
 -- Maps a range inside a block's Markdown (`[from, to)` bytes of the block's
 -- text) to a range of the document. `nil` when it falls in text appended to
 -- the block (reference or footnote definitions).

@@ -127,9 +127,22 @@ fn trim_end(text: &str, from: usize, to: usize) -> usize {
     to
 }
 
+/// Files shown as pictures or players instead of text, by extension.
+pub fn is_media(path: &str) -> bool {
+    const MEDIA: &[&str] = &[
+        "png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico", "svg", "tif", "tiff", "heic", "pdf", "mp4", "mov", "webm",
+        "mp3", "wav", "ogg", "m4a", "flac", "glb", "gltf", "stl",
+    ];
+    let ext = std::path::Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("");
+    MEDIA.iter().any(|m| ext.eq_ignore_ascii_case(m))
+}
+
 /// Markdown files split into Markdown blocks; any other text file into code
 /// blocks of `CODE_LINES` lines, fenced with the file extension as language.
 pub fn blocks_for(path: &str, text: &str) -> Vec<Block> {
+    if is_media(path) {
+        return Vec::new();
+    }
     let ext = std::path::Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("");
     if ["md", "markdown", "mdx"].iter().any(|m| ext.eq_ignore_ascii_case(m)) {
         return blocks(text);

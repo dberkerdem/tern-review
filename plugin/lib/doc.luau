@@ -842,6 +842,9 @@ local function view(s: State, _cx: BlockCx): any
 		hp.key = "h"
 		h.p = hp
 		table.insert(kids, h)
+		if d.media then
+			table.insert(kids, ui.node("media", { key = "media", path = s.data.review.root .. "/" .. d.path }))
+		end
 		for _, t in (by_file[d.path] or {}) :: { model.Thread } do
 			table.insert(kids, card(s, t, colors))
 		end

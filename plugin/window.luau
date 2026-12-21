@@ -342,7 +342,7 @@ end
 tern.command({
 	id = "comment",
 	title = "Review: comment",
-	icon = "message-square",
+	icon = "message",
 	keys = { "ctrl+alt+cmd+c" },
 	run = function(cx)
 		review_this_file(cx, true)
@@ -352,7 +352,7 @@ tern.command({
 tern.command({
 	id = "this-file",
 	title = "Review: this file",
-	icon = "file-check",
+	icon = "doc-review",
 	keys = { "alt+cmd+r" },
 	run = function(cx)
 		review_this_file(cx, false)
@@ -360,6 +360,46 @@ tern.command({
 })
 
 -- ---------- palette ----------
+
+-- Compares the focused pane's branch with a base (the default base, else one
+-- the reviewer types) and opens the review, reusing an active one.
+local function start_code_review(cx: WindowCx, base: string?)
+	local pane = cx.session:focused()
+	local info = pane and cx.session:pane(pane)
+	local cwd = info and info.cwd
+	if not cwd then
+		cx:toast("info", "Focus a terminal or file in a git repo first")
+		return
+	end
+	send(cx, { op = "start_code", cwd = cwd, base = base or tern.json.null }):next(function(answer, err, cx2)
+		if not cx2 then
+			return
+		end
+		if answer and answer.pointer then
+			open_pointer(cx2, answer.pointer, "beside")
+			return
+		end
+		local e = err or (answer and answer.error) or "unknown error"
+		if not base and answer and answer.needs_base then
+			cx2:prompt({ placeholder = "Base branch to compare with", value = "main", icon = "branch", action = "start review" }):next(function(text, _, cx3)
+				if cx3 and type(text) == "string" and text ~= "" then
+					start_code_review(cx3, text)
+				end
+			end)
+			return
+		end
+		cx2:toast("error", "Cannot start the code review", e)
+	end)
+end
+
+tern.command({
+	id = "start-code",
+	title = "Review: start code review",
+	icon = "code-review",
+	run = function(cx)
+		start_code_review(cx, nil)
+	end,
+})
 
 tern.command({
 	id = "open",

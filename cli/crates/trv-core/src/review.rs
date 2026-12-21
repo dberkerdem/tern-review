@@ -97,9 +97,12 @@ pub struct GitCreate {
 }
 
 /// Reads a reviewed file as normalized text; `None` if it does not exist.
+/// A media file has no text: it reads as one digest line of its bytes, so
+/// the document hash and the viewed mark still follow its content.
 pub fn read_doc(root: &str, path: &str) -> Result<Option<String>> {
     let full = Path::new(root).join(path);
     match std::fs::read(&full) {
+        Ok(b) if text::is_media(path) => Ok(Some(format!("media sha256 {}\n", text::sha256_hex(&b)))),
         Ok(b) => text::normalize(&b, path).map(Some),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(TrvError::internal(format!("cannot read {}: {e}", full.display()))),
@@ -442,7 +445,8 @@ pub fn show(ctx: &mut Ctx, row: ReviewRow, refresh_first: bool, sha: Option<&str
                     }
                 }
                 let v = status.iter().find(|s| s.path == d.path).is_some_and(|s| s.viewed);
-                docs.push(Document { path: d.path, position: d.position, hash: d.hash, viewed: v, blocks: Some(blocks) });
+                let media = text::is_media(&d.path);
+                docs.push(Document { path: d.path, position: d.position, hash: d.hash, viewed: v, media, blocks: Some(blocks) });
             }
             files = (docs.iter().filter(|d| d.viewed).count() as u32, docs.len() as u32);
             documents = Some(docs);

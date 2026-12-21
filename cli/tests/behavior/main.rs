@@ -319,6 +319,22 @@ fn since_last_look_shows_only_newer_commits_and_survives_a_rebase() {
 }
 
 #[test]
+fn an_image_is_a_media_document_with_file_comments_only() {
+    let env = Env::new();
+    let repo = env.repo("r");
+    std::fs::write(repo.join("shot.png"), b"\x89PNG\r\n\x1a\n\xff\x00one").unwrap();
+    let rv = env.trv_at(&repo, &["review", "create", "--doc", "shot.png"]).ok()["id"].as_str().unwrap().to_string();
+    let doc = &env.trv(&["review", "show", &rv]).ok()["documents"][0];
+    assert_eq!(doc["media"], true);
+    assert_eq!(doc["blocks"].as_array().unwrap().len(), 0);
+    env.trv(&["thread", "add", &rv, "--quote", "media", "--body", "x"]).fails(2);
+    env.trv(&["thread", "add", &rv, "--file", "shot.png", "--body", "too dark"]).ok();
+    env.trv(&["viewed", "set", &rv, "--file", "shot.png", "--as", "reviewer"]).ok();
+    std::fs::write(repo.join("shot.png"), b"\x89PNG\r\n\x1a\n\xff\x00two").unwrap();
+    assert_eq!(env.trv(&["review", "show", &rv]).ok()["documents"][0]["viewed"], false);
+}
+
+#[test]
 fn bodies_round_trip_through_stdin_and_hyphens() {
     let env = Env::new();
     let repo = env.repo("r");
