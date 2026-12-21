@@ -1,0 +1,17 @@
+# 2.7: select text, press c, type, Esc: the draft is stored on that quote.
+! tern open /tmp/trv-e2e/repo/.tern-review/rv_1.review && sleep 1.5
+plugins expect "Second para with"
+# Drag over "Second para" in the block (viewport CSS pixels of a 1280x800 window).
+down 654 409
+move 690 409
+move 724 409
+up 724 409
+key c
+type "Why second?"
+key Escape
+! sleep 1.5 && "$TRV" --as reviewer draft list rv_1 | jq -e '.drafts[] | select(.message.body == "Why second?")' >/dev/null
+! "$TRV" --as reviewer thread list rv_1 | jq -e '.threads[] | select(.anchor.quote == "Second para")' >/dev/null
+# Enter on the new thread edits its draft; empty Esc on a fresh comment writes nothing.
+key C
+key Escape
+! test "$("$TRV" --as reviewer thread list rv_1 | jq '.threads | length')" = 3

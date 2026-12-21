@@ -49,7 +49,7 @@ Document review comes first; code review second.
 - ⇧⌘F searches the reviewed repo.
 - Open a review from the palette, a shortcut, or `tern open <repo>/.tern-review/rv_42.review` from any script.
 - Questions go to the agent working in the repo, or to a pinned agent command set with `trv review create --agent-command ...` or `trv review pin RV --command ...`.
-- Annotate any Markdown file right after opening it in Tern: select text (or not) and press **⌥⌘C**. The first comment creates the review; just reading writes nothing.
+- Annotate any Markdown file right after opening it in Tern: select text (or not) and press **⌃⌥⌘C**. The first comment creates the review; just reading writes nothing.
 - **⌥⌘R** ("Review this file") opens the inline review beside the file, creating it if needed.
 - Want every Markdown file to open in the review view? `trv config set review.open_markdown true` (off by default). Press `o` there to get Tern's editor.
 

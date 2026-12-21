@@ -32,4 +32,12 @@ git add . && git -c user.email=t@example.com -c user.name=t commit -qm init
 "$trv" review create --doc design.md >/dev/null
 "$trv" --as reviewer thread add rv_1 --quote "cache forever" --severity blocking --body "Forever? What about invalidation?" >/dev/null
 "$trv" thread add rv_1 --quote foo --body "agent note on foo" >/dev/null
+git checkout -qb feature
+printf 'fn a() {}\nfn b() {}\nfn c() {}\n' > lib.rs
+git add lib.rs && git -c user.email=t@example.com -c user.name=t commit -qm "add lib"
+printf 'fn a() {}\nfn b() { todo!() }\nfn c() {}\n' > lib.rs
+git -c user.email=t@example.com -c user.name=t commit -qam "fill b"
+"$trv" review create --base main --title "feature vs main" >/dev/null
+"$trv" thread add rv_2 --sha "$(git rev-parse --short HEAD)" --file lib.rs --side new --lines 2-2 --severity blocking --body "todo! in b" >/dev/null
+git checkout -q main
 echo "$E2E ready: rv_1 at $E2E/repo/.tern-review/rv_1.review"

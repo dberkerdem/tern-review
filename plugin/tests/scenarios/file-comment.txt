@@ -1,0 +1,20 @@
+# 2.8 and Q8: ⌃⌥⌘C on a CRLF file without a review. An empty Esc writes
+# nothing (DOC-10); a saved comment creates the review, and the selection's
+# offsets (raw file bytes) map to the right quote in the normalized text.
+! tern open /tmp/trv-e2e/repo/crlf.md && sleep 1.5
+key Control+Alt+Meta+c
+! sleep 1.5
+plugins expect "Not reviewed yet"
+key Escape
+! sleep 1 && test "$("$TRV" review list --file crlf.md | jq '.reviews | length')" = 0
+! tern close "Review · crlf.md" && sleep 1
+# Drag over "foo" in the rendered file block (viewport CSS pixels).
+down 753 112
+move 763 112
+move 772 112
+up 772 112
+key Control+Alt+Meta+c
+! sleep 1.5
+type "why foo"
+key Enter
+! sleep 2 && "$TRV" thread list "$("$TRV" review list --file crlf.md | jq -r '.reviews[0].id')" --as reviewer | jq -e '.threads[0].anchor.quote == "foo"' >/dev/null

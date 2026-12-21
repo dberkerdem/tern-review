@@ -1,0 +1,31 @@
+# 2.5, 2.6: highlights, help popup, navigation keys, filter, severity.
+! tern open /tmp/trv-e2e/repo/.tern-review/rv_1.review && sleep 1.5
+plugins expect "c2 · question"
+# The help popup sits in the layer region (expect does not read it); Esc closes it.
+key h
+! sleep 0.5
+key Escape
+# n jumps to the agent thread; the counter follows.
+key n
+! sleep 0.5
+plugins expect "agent 1/1"
+# f cycles the filter.
+key f
+key f
+key f
+! sleep 0.5
+plugins expect "filter: blocking only"
+key f
+! sleep 0.5
+plugins expect "filter: all"
+# t cycles the selected thread's severity: question -> nit.
+key t
+! sleep 1.5 && "$TRV" thread show rv_1 c2 | jq -e '.thread.severity == "nit"' >/dev/null
+# r resolves it; R reopens it.
+key r
+! sleep 1.5 && "$TRV" thread show rv_1 c2 | jq -e '.thread.status == "resolved"' >/dev/null
+key R
+! sleep 1.5 && "$TRV" thread show rv_1 c2 | jq -e '.thread.status == "open"' >/dev/null
+# v marks the file viewed.
+key v
+! sleep 1.5 && "$TRV" viewed list rv_1 | jq -e '.marks[0].viewed' >/dev/null

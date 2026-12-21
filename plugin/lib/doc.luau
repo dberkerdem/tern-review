@@ -26,7 +26,7 @@ type Compose = {
 export type State = {
 	cx: BlockCx,
 	arg: string,
-	new_path: string?, -- an unreviewed file (opened by ⌥⌘C / ⌥⌘R)
+	new_path: string?, -- an unreviewed file (opened by ⌃⌥⌘C / ⌥⌘R)
 	new_text: string?,
 	rv: string?,
 	data: any?,
@@ -737,10 +737,14 @@ local function header(s: State): Node
 		ui.span(string.format("open %d · blocking %d · waiting %d · new %d · drafts %d · viewed %d/%d", c.open, c.blocking, c.waiting, c.unread, c.drafts, c.files_viewed, c.files_total), "muted"),
 		ui.span(" · filter: " .. model.FILTER_LABELS[s.filter], "muted"),
 	})
+	local count = ui.text({ ui.span(string.format("agent %d/%d", idx, total), "muted num") })
+	local cp: { [string]: any } = count.p or {}
+	cp.role = "trv-count"
+	count.p = cp
 	local nav = ui.row({
 		button("↓ agent", "agent_next"),
 		button("↑ agent", "agent_prev"),
-		ui.text({ ui.span(string.format("agent %d/%d", idx, total), "muted num") }),
+		count,
 		button("Send round", "send", "accent"),
 		button("Help", "help"),
 	})

@@ -11,8 +11,7 @@ flowchart LR
     subgraph Tern["Tern"]
         subgraph Plugin["tern-review plugin (Luau)"]
             Win["window.luau: routes, commands, overrides, asks"]
-            Host["host.luau: blocks, CLI calls, watcher"]
-            UI["ui.luau: git view UI bundle"]
+            Host["host.luau: blocks (host views), CLI calls, watcher"]
         end
         AgentPane["agent block (coding agent)"]
     end
@@ -32,7 +31,6 @@ flowchart LR
     Skill["SKILL.md"]
 
     Win <-->|cx.hosts:send / cx:open link| Host
-    UI <-->|model / events| Host
     Win -->|cx.agents:ask| AgentPane
     Host -->|tern.process.run| CLI
     Host -->|tern.process.spawn| Watch
@@ -63,8 +61,8 @@ tern-review/
   plugin.toml
   host.luau        -- block types, CLI runner, watcher manager
   window.luau      -- routes, commands, overrides, agent asks
-  ui.luau          -- UI bundle for review-git
-  lib/             -- shared Luau modules (model, keys, json)
+  review.css       -- diff row colors, selected card, agent card edge
+  lib/             -- model, trv runner, actions, doc and git views
 ```
 
 `plugin.toml` (sketch):
@@ -84,23 +82,23 @@ palette = false
 id = "review-git"
 title = "Review (code)"
 palette = false
-ui = "git"
 
-[ui.git]
-entry = "ui.luau"
+styles = ["review.css"]
 ```
+
+No `[ui.*]` entry: a package with any UI entry mounts a UI bundle for every one of its blocks, and the block's host `view` is then ignored. Both blocks are host views.
 
 Block kinds are always written fully qualified: `tern-review.review-doc`, `tern-review.review-git`. Block `args` are strings: `{review_file}`.
 
 | Part | Runs in | Responsibilities |
 |---|---|---|
 | `review-doc` block | Host: `tern.block.define` with `view` | Main region: our own inline-thread layout in the host `view`. Each top-level Markdown block from `trv review show` is drawn with Tern's `md` node (Markdown and Mermaid rendered by Tern). Each thread card sits directly under the block that contains its quote, with header `cN · severity`, all messages (`you`, `agent (fixed|pushback|question)`, `you (draft)`), and a multi-line reply field (Tern `editor` node). Resolved threads start collapsed to one line (`c2 · nit · resolved · 2 replies · agent: fixed`). File and review comments sit at the top. Header: counts, ↓/↑ `agent` buttons, `agent 3/11` counter. `layer` region: in-block help popup (`h` / `?`). Highlights use window-side `cx.session:annotate` with colors from section 8.1. |
-| `review-git` block | Host service + `ui.luau` UI bundle | Host builds the model (commits, files, diff lines, highlights, threads); the bundle draws it with raw elements (`ui.el`, `ui.bind`) and sends clicks and keys back. A UI bundle gives fast line-level diff rows and gutter selection, while `review-doc` uses host view `md` nodes for Markdown and Mermaid. |
+| `review-git` block | Host: `tern.block.define` with `view` | Commit list, file headers, and one `text` node per diff line (roles `trv-line`, `trv-add`, `trv-del`, `trv-cursor`, `trv-sel`, styled by `review.css`), with thread cards between the lines. "Side by side" swaps the lines for Tern's `diff` node (`mode = "split"`). Clicks on a line move the cursor. |
 | Watcher manager | Host | Counts open review blocks in `init` and `unmount`; starts `trv watch` on the first, sends `watch` / `unwatch`, closes stdin after the last. |
 | CLI runner | Host | `tern.process.run({cli, ...}, {stdin = json})` with no shell; free text always travels in stdin, never in argv. Errors become toasts. |
 | Routes | Window | `tern.route.open` for `*.review` pointer files (section 7.1), and for `*.md` files only when `review.open_markdown` is on (section 7.3). `tern.route.link` for `tern-review://` links from review blocks (section 6). |
-| Commands | Window | "Review: comment" (⌥⌘C) and "Review: this file" (⌥⌘R), both on the focused file block (section 7.3). Palette: "Review: open..." (picker of reviews for the focused pane's checkout, from `trv review list`), "Review: close", "Review: copy thread reference". |
-| Overrides | Window | `open_file` (⌘P and ⌘O) in any review block; `find` (⌘F) only in `review-git` (section 7.6). |
+| Commands | Window | "Review: comment" (⌃⌥⌘C) and "Review: this file" (⌥⌘R), both on the focused file block (section 7.3). Palette: "Review: open..." (picker of reviews for the focused pane's checkout, from `trv review list`), "Review: close", "Review: copy thread reference". |
+| Overrides | Window | `open_file` (⌘P and ⌘O) in any review block (section 7.6). |
 | Agent asks & highlights | Window | Picks the agent and calls `cx.agents:ask` (section 6). Applies `review-doc` highlights with `cx.session:annotate`, handles highlight clicks (`annotation` event), and reads `cx.session:selection()` on `c` (section 7.3b). |
 
 Settings (plugin, `tern.kv`):
@@ -488,9 +486,9 @@ sequenceDiagram
     end
 ```
 
-### 7.3 Annotate a document (file block + ⌥⌘C)
+### 7.3 Annotate a document (file block + ⌃⌥⌘C)
 
-The reviewer can annotate from Tern's own file block, which shows formatted Markdown and has a caret and keyboard selection (⇧⌘ + arrows). Pressing **⌥⌘C** ("Review: comment") creates a thread inline in the `review-doc` block beside the file. Tern's prompt dialog is single-line, so it is not used; the reviewer types directly in the new card's multi-line reply field.
+The reviewer can annotate from Tern's own file block, which shows formatted Markdown and has a caret and keyboard selection (⇧⌘ + arrows). Pressing **⌃⌥⌘C** ("Review: comment") creates a thread inline in the `review-doc` block beside the file. Tern's prompt dialog is single-line, so it is not used; the reviewer types directly in the new card's multi-line reply field.
 
 Flow:
 1. The window reads the focused file block: `path`, `dirty`, `caret`, `selection` (UTF-8 byte offsets into the source). If `dirty` is true: toast "Save the file first", nothing else.
@@ -534,9 +532,9 @@ sequenceDiagram
 
 What Tern gives a plugin today (checked in Tern's source): `cx.session:read(pane)` on a file block returns, in source **and rendered** Markdown mode, `dirty`, `caret = {line, col}` (1-based) and, when text is selected, `selection = {anchor, head}` as UTF-8 byte offsets into the Markdown source (`app/tern/src/view/file/content.rs` `read_content`; `lib/editor/src/file.rs` `text_selection` handles `Mode::Rendered`). The plugin passes those byte offsets directly via `--range A-B`, and the CLI reads and checks the quote from the file on disk.
 
-**Review this file (⌥⌘R)** (TERN-15): on the focused Markdown file block, the window runs `trv review list --file PATH`. One active review: open its block beside the file. None: `trv review create --doc PATH --reuse`, then open it. Several: pick one (`cx:pick`). Outside git with `docs.outside_git` off: the same toast as ⌥⌘C.
+**Review this file (⌥⌘R)** (TERN-15): on the focused Markdown file block, the window runs `trv review list --file PATH`. One active review: open its block beside the file. None: `trv review create --doc PATH --reuse`, then open it. Several: pick one (`cx:pick`). Outside git with `docs.outside_git` off: the same toast as ⌃⌥⌘C.
 
-**`--reuse`**: `trv review create --doc F --reuse` returns the existing active review for the same files instead of making a second one, inside the same `BEGIN IMMEDIATE` transaction. Two quick ⌥⌘C presses therefore give one review.
+**`--reuse`**: `trv review create --doc F --reuse` returns the existing active review for the same files instead of making a second one, inside the same `BEGIN IMMEDIATE` transaction. Two quick ⌃⌥⌘C presses therefore give one review.
 
 **Opt-in: open Markdown in the review view** (TERN-16, `review.open_markdown`, default `false`):
 - When on, the window's `tern.route.open` returns a `review-doc` block decision for every local `*.md` file, with the file path as the block argument.
@@ -616,7 +614,7 @@ sequenceDiagram
     Host->>Host: commit list updated, new commits unviewed
 ```
 
-### 7.6 ⌘P and ⌘F
+### 7.6 ⌘P
 
 ```lua
 local function focused_review(cx)
@@ -633,18 +631,11 @@ tern.override("open_file", function(cx)          -- ⌘P and ⌘O
     open_review_file_picker(cx, p.pane)          -- cx:pick over the review's files
     return true
 end)
-
-tern.override("find", function(cx)               -- ⌘F
-    local p = focused_review(cx)
-    if not p or p.block ~= "tern-review.review-git" then return false end
-    open_review_search(cx, p.pane)
-    return true
-end)
 ```
 
 - `cx.session:panes()` returns `focused` and `block` (the plugin block kind) for every pane (`plugins/mod.rs`, `PaneInput`).
-- `open_file` and `find` are valid override ids (`plugins/window.rs` `Command::from_id`).
-- `review-doc` keeps Tern's own ⌘F: a host `view` is a surface, and the find bar searches every surface's text, including `md` nodes (`view/surface.rs` `find_hits`). A UI bundle is not a surface, so `review-git` needs its own search.
+- `open_file` is a valid override id (`plugins/window.rs` `Command::from_id`).
+- Both blocks keep Tern's own ⌘F: a host `view` is a surface, and the find bar searches every surface's text, including `md` and `text` nodes (`view/surface.rs` `find_hits`).
 
 ## 8. Keys, navigation, and help
 
@@ -680,7 +671,7 @@ Colors come from Tern's highlight API (`cx.session:annotate`): a `tone` per note
 | `⇧↑` / `⇧↓` | Move | | Extend line selection up / down line by line (mouse drag in gutter also selects lines) |
 | `J` / `K` | Move | Next / previous file | Next / previous file |
 | `[` / `]` | Move | | Previous / next commit |
-| ⌥⌘C | Threads | In a file block: open pending card for selection or caret line, creating the review on first save (section 7.3) | Same, from a file block of a reviewed file |
+| ⌃⌥⌘C | Threads | In a file block: open pending card for selection or caret line, creating the review on first save (section 7.3) | Same, from a file block of a reviewed file |
 | ⌥⌘R | Review | In a file block: open this file's review beside it, creating it if needed (section 7.3) | Same |
 | `c` | Threads | New comment on mouse selection (or on the selected thread's block when nothing is selected) | Comment on selected lines, or on the cursor line when nothing is selected |
 | `C` | Threads | Comment on the current file | Comment on the current file |
@@ -696,7 +687,7 @@ Colors come from Tern's highlight API (`cx.session:annotate`): a `tone` per note
 | `v` / `V` | Review | Mark file viewed / all files viewed | Mark file viewed / all files of the commit viewed |
 | `s` | Review | Send round | Send round |
 | `h` / `?` | Review | Toggle help popup | Toggle help popup |
-| ⌘P / ⌘F | Tern | Review file picker / Tern's find | Review file picker / review search |
+| ⌘P / ⌘F | Tern | Review file picker / Tern's find | Review file picker / Tern's find |
 
 Navigation rules (TERN-12, TERN-13, TERN-17):
 - Thread jumps (`n`/`N`, and `j`/`k` in `review-doc`) follow reading order (file order, then position within the file) and skip threads hidden by the active filter (`f`).
@@ -720,7 +711,7 @@ The goal is the full product, MUST and SHOULD; no throwaway spike. The CLI comes
 | Milestone | Scope | Requirements |
 |---|---|---|
 | 1. `trv` CLI | Contract crate, central `reviews.db`, review, thread, draft, round, viewed, config, prune, skill, schema, watch; doc and git anchors with refresh and patch-id mapping; `SKILL.md` | CORE (except 15), AGENT, DOC (CLI side), GIT (CLI side), CLI, SKILL, LIFE |
-| 2. Tern plugin | `review-doc` block, `review-git` UI bundle, routing, watcher manager, highlights, keys, agent asks, palette and overrides | DOC, GIT (MUST), TERN |
+| 2. Tern plugin | `review-doc` and `review-git` host-view blocks, routing, watcher manager, highlights, keys, agent asks, palette and overrides | DOC, GIT (MUST), TERN |
 | 3. Complete product | Suggested changes, side-by-side, since last look, non-Markdown files | CORE-15, GIT-6, GIT-7, DOC-7 |
 | 4. Release | MIT license, README with install steps, CI (Rust tests, Luau checks), release binaries, plugin install from git | NFR-4, NFR-6 |
 
@@ -737,7 +728,7 @@ The goal is the full product, MUST and SHOULD; no throwaway spike. The CLI comes
 | `tern.override(id, fn)`; `open_file` and `find` are valid ids | `guides/commands`; `plugins/window.rs` `Command::from_id` |
 | Host reaches the window through effects such as `cx:open(url, {window})`, handled by `tern.route.link`; the window reaches the host with `cx.hosts:send` and a reply (`message` event) | `reference/api-host`, `api-window` |
 | `cx.agents:list()` includes `cwd` and `command`; `ask` behavior for busy agents | `reference/api-window` "Agent cx"; `plugins/ops/agents.rs` `submit` |
-| UI bundles build raw elements; host views support `md` and `editor` nodes | `guides/blocks`, `reference/elements` |
+| Host views support `md`, `text`, `editor`, and `diff` (`mode = "split"`) nodes | `guides/blocks`, `reference/elements` |
 | `md` node renders Markdown and Mermaid inside a host `view`; `editor` node gives a multi-line text field | `tern docs reference/elements` (`md`, `editor`) |
 | `cx.session:annotate(pane, note)` highlights ranges (`{node, from, to, of = "source"}`) and fires `annotation` on click; `cx.session:selection()` returns `source.ranges` with `node` and source byte offsets | `tern docs reference/api-window` ("Selection sources", "Annotations") |
 | `diff` element has no events | `elements/text` (`diff`) |
@@ -748,18 +739,20 @@ The goal is the full product, MUST and SHOULD; no throwaway spike. The CLI comes
 | `tern.process.run` uses the daemon's `PATH`, no shell | `guides/io` |
 | A file block's `read` returns `caret` and `selection` (source byte offsets) in source and rendered Markdown mode | `app/tern/src/view/file/content.rs` (`read_content`); `lib/editor/src/file.rs` (`text_selection`) |
 
-## 11. Confirm while building milestone 2
+## 11. Checked while building milestone 2
 
-| # | Question | Plan if no |
+| # | Question | Result |
 |---|---|---|
-| 1 | Does Tern's project search from a block whose folder is `.tern-review/` really use the checkout's git root (docs say so)? | Show the checkout root in the header and use "Search in project" from the file tree |
-| 2 | Is drawing hundreds of `md` nodes fast enough for long documents? | Only draw blocks near the viewport |
-| 3 | Does `cx.session:selection()` give `source.ranges` for text inside our host-view `md` nodes (docs say plugin blocks are TSP surfaces; confirm)? | Fall back to block-level comments inside `review-doc` and ⌥⌘C in the file block for exact spans |
-| 4 | Can `cx.layout:focus` be called inside a route handler? | Return `{handled = true}` and focus from a 0 ms timer |
-| 5 | Is a UI bundle with one element per diff line fast at 5,000 lines (GIT-8)? | Draw only the visible rows |
-| 6 | Does a UI bundle (`review-git`) report word-level text selection inside a diff line? | Anchor is the line range, and the agent gets those lines |
-| 7 | Can end-to-end runs use a separate Tern state and `DATA` (`TERN_CONFIG_DIR=<tmp>`)? | Scenarios use temp repos and `trv review rm` their reviews at the end |
-| 8 | Are file-block `selection` offsets into the raw file or Tern's buffer, for CRLF and BOM files? | The plugin converts raw offsets to normalized ones (subtract the `\r` count and the BOM) before `--range` |
+| 1 | Does Tern's project search (⇧⌘F) from a block whose folder is `.tern-review/` use the checkout's git root? | Yes. From a `review-git` block it found matches in the repo's files. |
+| 2 | Is drawing hundreds of `md` nodes fast enough for long documents? | Yes. A 2,000-paragraph document with a thread near the end opened in about 0.1 s, and `n` jumped to the thread at once. No viewport culling needed. |
+| 3 | Does `cx.session:selection()` give `source.ranges` for text inside host-view `md` nodes? | Yes. A mouse selection plus `c` stored the exact quote. |
+| 4 | Can `cx.layout:focus` be called inside a route handler? | The route returns `{handled = true}` at once and focuses (or creates the block) after the async lookup; two quick opens give one block. |
+| 5 | Is one node per diff line fast at 5,000 lines (GIT-8)? | Yes, with host-view `text` nodes. A 5,000-line added file: block loaded in about 0.36 s, 100 `j` presses took 2.3 s over `tern ctl` (about 23 ms each, including the ctl round trip). |
+| 6 | Is word-level selection inside a diff line needed? | No. Code anchors are line ranges by design (`--lines`); `c` uses the cursor line or the ⇧↑/⇧↓ selection. |
+| 7 | Can end-to-end runs use a separate Tern state and `DATA` (`TERN_CONFIG_DIR=<tmp>`)? | Yes. `plugin/tests/e2e-setup.sh` and `e2e-run.sh` run all scenarios in their own daemon and window. |
+| 8 | Are file-block `selection` offsets into the raw file or Tern's buffer, for CRLF and BOM files? | Raw file. The plugin converts them to normalized offsets (drops the BOM, counts `\r\n` as one byte) before `--range`. |
+| 9 | Can a package mix host-view blocks and a UI bundle? | No. Any `[ui.*]` entry makes every block mount a UI bundle. Both blocks are host views (section 2.1). |
+| 10 | Is ⌥⌘C free for "Review: comment"? | No. Tern's preset binds it to "copy path", and the preset wins. The command uses ⌃⌥⌘C. |
 
 ## 12. Requirements coverage
 

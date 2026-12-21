@@ -343,7 +343,7 @@ function M.select_thread(pane: number, thread: string)
 	end
 end
 
--- ---------- pending comments from a file block (⌥⌘C) ----------
+-- ---------- pending comments from a file block (⌃⌥⌘C) ----------
 
 local pending: { [string]: { from: number?, to: number?, at: number } } = {}
 

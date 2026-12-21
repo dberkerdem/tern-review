@@ -789,7 +789,7 @@ local function header(s: State): Node
 		ui.row({
 			button("↓ agent", "agent_next"),
 			button("↑ agent", "agent_prev"),
-			ui.text({ ui.span(string.format("agent %d/%d", idx, total), "muted num") }),
+			keyed(ui.text({ ui.span(string.format("agent %d/%d", idx, total), "muted num") }), "agent-count", { role = "trv-count" }),
 			button("Send round", "send", "accent"),
 			button(if s.split then "Unified" else "Side by side", "split"),
 			button("Help", "help"),

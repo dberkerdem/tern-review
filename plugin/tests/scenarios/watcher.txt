@@ -1,0 +1,8 @@
+# 2.3: an agent reply from a shell shows within 1 s; closing the block stops the watcher.
+! tern open /tmp/trv-e2e/repo/.tern-review/rv_1.review && sleep 1.5
+plugins expect "c1 · blocking"
+! pgrep -f "trv --json --as reviewer watch" >/dev/null
+! "$TRV" thread reply rv_1 c2 --outcome fixed --body "reply from a shell" && sleep 1
+plugins expect "reply from a shell"
+! tern close "rv_1 · design.md" && sleep 1
+! ! pgrep -f "trv --json --as reviewer watch" >/dev/null

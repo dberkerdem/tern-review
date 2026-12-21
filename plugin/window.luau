@@ -1,6 +1,6 @@
 --!strict
 -- Window half: routes for `.review` files and `tern-review://` links, the
--- file-block commands (⌥⌘C, ⌥⌘R), palette commands, overrides, highlights
+-- file-block commands (⌃⌥⌘C, ⌥⌘R), palette commands, overrides, highlights
 -- and agent asks.
 
 local model = require("./lib/model")
@@ -343,7 +343,7 @@ tern.command({
 	id = "comment",
 	title = "Review: comment",
 	icon = "message-square",
-	keys = { "alt+cmd+c" },
+	keys = { "ctrl+alt+cmd+c" },
 	run = function(cx)
 		review_this_file(cx, true)
 	end,

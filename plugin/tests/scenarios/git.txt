@@ -1,0 +1,28 @@
+# 2.11: code review block: commits, line comments, the agent thread, side by side.
+! tern open /tmp/trv-e2e/repo/.tern-review/rv_2.review && sleep 1.5
+plugins expect "add lib"
+# First commit: comment on new line 3 with j j j c.
+key j
+key j
+key j
+key c
+type "rename c"
+key Enter
+! sleep 1.5 && "$TRV" --as reviewer thread list rv_2 | jq -e '.threads[] | select(.anchor.quote == "fn c() {}" and .anchor.side == "new" and .messages[0].body == "rename c")' >/dev/null
+# Next commit shows the agent thread under its line.
+key ]
+! sleep 1
+plugins expect "todo! in b"
+# Shift+Down extends the selection to two lines.
+key k
+key j
+key j
+key Shift+Down
+key c
+type "two lines"
+key Enter
+! sleep 1.5 && "$TRV" --as reviewer thread list rv_2 | jq -e '.threads[] | select(.messages[0].body == "two lines" and .anchor.line_end == .anchor.line_start + 1)' >/dev/null
+# Back to the first commit.
+key [
+! sleep 1
+plugins expect "rename c"
