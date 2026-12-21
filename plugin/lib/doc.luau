@@ -212,10 +212,6 @@ load = function(s: State)
 				end
 			end
 		end
-		if s.waiting_agent and out.review.counts.waiting == 0 then
-			s.waiting_agent = false
-			s.cx:status("done", { msg = "agent answered " .. out.review.id })
-		end
 		s.cx:render()
 		sync_notes(s)
 		if s.again then
@@ -877,6 +873,7 @@ local function view(s: State, _cx: BlockCx): BlockView
 		menu_label = "View",
 		menu_items = menu_items,
 		sending = s.ask ~= nil and s.ask.status == "sending",
+		waiting_agent = s.waiting_agent,
 	})
 
 	local show_sidebar = has_sidebar(s)

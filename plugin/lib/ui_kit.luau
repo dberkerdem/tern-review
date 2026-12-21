@@ -31,6 +31,8 @@ type HeaderOpts = {
 	menu_items: { any }?,
 	menu_label: string?,
 	sending: boolean?,
+	-- An agent works on the open round.
+	waiting_agent: boolean?,
 }
 
 type TreeOpts = { active_path: string?, open_dirs: { [string]: boolean }, key: string?, parent_id: string? }
@@ -103,8 +105,10 @@ local function review_action(opts: HeaderOpts): Node
 		return ui.button(string.format("Send round (%d)", c.drafts), {
 			variant = "primary", icon = "send", keys = { "s" }, busy = opts.sending, actions = send,
 		})
-	elseif c.waiting > 0 then
+	elseif c.waiting > 0 and (opts.sending or opts.waiting_agent) then
 		return ui.button(string.format("Waiting (%d)", c.waiting), { variant = "default", busy = true, actions = send })
+	elseif c.waiting > 0 then
+		return ui.button(string.format("Ask agent (%d)", c.waiting), { variant = "default", icon = "send", keys = { "s" }, actions = send })
 	elseif c.open == 0 and c.blocking == 0 then
 		return ui.button("Approve", { variant = "primary", icon = "check", actions = { click = "approve" } })
 	end
@@ -664,7 +668,8 @@ function M.status_dock(opts: DockOpts): Node
 		local label = ask.msg or (if failed then "Ask not delivered" elseif ask.status == "sending" then "Sending…" else ask.status)
 		table.insert(segs, ui.node("seg", {
 			key = "ask", text = if failed and not opts.read_only then label .. " · Retry" else label,
-			side = "right", priority = 1, tone = if failed then "error" elseif ask.status == "sending" then "pending" else nil,
+			side = "right", priority = 1,
+			tone = if failed then "error" elseif ask.status == "blocked" then "warning" elseif ask.status == "sending" then "pending" else nil,
 			actions = if failed and not opts.read_only then { click = "retry_ask" } else nil,
 		}))
 	end

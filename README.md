@@ -87,6 +87,7 @@ Document review comes first; code review second.
 - Open a review from the palette, a shortcut, or `tern open <repo>/.tern-review/rv_42.review` from any script.
 - Start a code review from the palette (⌘K, "Review: start code review"): it compares the focused pane's branch with the default base, asks for a base when there is none, and reuses an open review of that branch.
 - Questions go to the agent working in the repo by default. To pin a command for this review, choose **Pin agent…** in **Diff Options** or **View**, use **Review: pin agent...** in the palette, or run `trv review pin rv_42 --command my-agent`. The dock shows the pinned agent. Submit an empty command to clear the pin.
+- After you send a round, the review follows the agent that got it: "waiting for the agent", "agent needs your input", then how it ended, such as "agent finished: 3 of 4 threads answered". Press `⇧S` to stop that agent.
 - Annotate any Markdown file right after opening it in Tern: select text (or not) and press **⌃⌥⌘C**. The first comment creates the review; just reading writes nothing.
 - **⌥⌘R** ("Review this file") opens the inline review beside the file, creating it if needed.
 - Want every Markdown file to open in the review view? `trv config set review.open_markdown true` (off by default). Press `o` there to get Tern's editor.

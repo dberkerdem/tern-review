@@ -1002,12 +1002,45 @@ M.KEYS = {
 	{ keys = "f", group = "Filter", doc = "Filter: all, agent, open, blocking", git = "Filter: all, agent, open, blocking" },
 	{ keys = "v / V", group = "Review", doc = "Mark file / all files viewed", git = "Mark file / commit viewed" },
 	{ keys = "s", group = "Review", doc = "Send round", git = "Send round" },
+	{ keys = "S", group = "Review", doc = "Stop the agent working on the round", git = "Stop the agent working on the round" },
 	{ keys = "b", group = "Review", doc = "Toggle file sidebar", git = "Toggle file sidebar" },
 	{ keys = "w", group = "Review", doc = "", git = "Toggle full file / hunk diff" },
 	{ keys = "m", group = "Review", doc = "", git = "Toggle one file / all files" },
 	{ keys = "z", group = "Review", doc = "", git = "Fold / expand all files" },
 	{ keys = "h / ?", group = "Review", doc = "Toggle this help", git = "Toggle this help" },
 } :: { KeyRow }
+
+-- How many of the asked `threads` are still in `waiting` (thread ids).
+function M.round_left(threads: { string }, waiting: { string }): number
+	local left = 0
+	for _, id in threads do
+		if table.find(waiting, id) then
+			left += 1
+		end
+	end
+	return left
+end
+
+local FINISH = {
+	done = { status = "done", text = "agent finished" },
+	failed = { status = "error", text = "agent failed" },
+	exited = { status = "error", text = "agent exited" },
+	closed = { status = "error", text = "agent was closed" },
+	interrupted = { status = "idle", text = "agent stopped" },
+}
+
+-- The end of a round: the block's status, what to say, and whether to offer a
+-- retry. `total` and `left` are nil when the threads could not be read.
+function M.round_end(finish: string?, total: number?, left: number?): (string, string, boolean)
+	if total and total > 0 and left == 0 then
+		return "done", if total == 1 then "agent answered the thread" else string.format("agent answered all %d threads", total), false
+	end
+	local f = FINISH[finish or "done"] or FINISH.done
+	if total and total > 0 and left then
+		return f.status, string.format("%s: %d of %d threads answered", f.text, total - left, total), true
+	end
+	return f.status, f.text, f.status == "error"
+end
 
 M.KEY_GROUPS = { "Move", "Threads", "Filter", "Review" }
 

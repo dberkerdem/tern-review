@@ -589,7 +589,24 @@ do
 	eq(w5, "", "returns empty symbol when none")
 end
 
+-- A round ends with what its agent did and how many asked threads it answered.
+do
+	local function ended(finish: string?, total: number?, left: number?): string
+		local status, msg, retry = model.round_end(finish, total, left)
+		return status .. "|" .. msg .. "|" .. tostring(retry)
+	end
+	eq(model.round_left({ "c1", "c2" }, { "c2", "c9" }), 1, "only asked threads count")
+	eq(ended(nil, 4, 0), "done|agent answered all 4 threads|false", "all answered mid-turn")
+	eq(ended("closed", 1, 0), "done|agent answered the thread|false", "answered, then closed")
+	eq(ended("done", 4, 1), "done|agent finished: 3 of 4 threads answered|true", "skipped a thread")
+	eq(ended("closed", 4, 4), "error|agent was closed: 0 of 4 threads answered|true", "closed early")
+	eq(ended("interrupted", 2, 1), "idle|agent stopped: 1 of 2 threads answered|true", "stopped by the user")
+	eq(ended("failed", nil, nil), "error|agent failed|true", "threads unreadable")
+	eq(ended("done", 0, 0), "done|agent finished|false", "nothing was waiting")
+end
+
 if failures > 0 then
 	error(string.format("%d failure(s)", failures))
 end
+
 print("model_test: ok")

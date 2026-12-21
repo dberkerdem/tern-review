@@ -131,6 +131,45 @@ local function inside(cwd: string, root: string): boolean
 	return cwd == root or string.sub(cwd, 1, #root + 1) == root .. "/"
 end
 
+-- The agent pane each review's open round went to. Only these panes' events
+-- count; any other agent is not ours. `queued`: the agent was busy with
+-- something else, so its current turn may not be the round's.
+local rounds: { [string]: { pane: number, queued: boolean } } = {}
+
+local function busy(cx: WindowCx, pane: number): boolean
+	for _, a in cx.agents:list() do
+		if a.pane == pane then
+			return a.state == "working" or a.state == "waiting_input"
+		end
+	end
+	return false
+end
+
+-- Ends every round pane `pane` works on, saying how.
+local function end_rounds(cx: WindowCx, pane: number, what: string)
+	for rv, r in table.clone(rounds) do
+		if r.pane == pane then
+			rounds[rv] = nil
+			send(cx, { op = "round", rv = rv, what = what })
+		end
+	end
+end
+
+tern.on("agent_finished", function(ev, cx)
+	end_rounds(cx, ev.pane, ev.result)
+end)
+
+tern.on("agent_state", function(ev, cx)
+	if ev.new ~= "waiting_input" and ev.new ~= "working" then
+		return
+	end
+	for rv, r in rounds do
+		if r.pane == ev.pane then
+			send(cx, { op = "round", rv = rv, what = ev.new })
+		end
+	end
+end)
+
 local function deliver(cx: WindowCx, ask_id: string, answer: any)
 	local prompt = prompt_for(answer)
 	local root = answer.root
@@ -160,6 +199,7 @@ local function deliver(cx: WindowCx, ask_id: string, answer: any)
 		end
 		target = best and best.pane
 	end
+	local queued = target ~= nil and busy(cx, target)
 	local ok, err = pcall(function()
 		if target then
 			cx.agents:ask(target, prompt)
@@ -177,6 +217,7 @@ local function deliver(cx: WindowCx, ask_id: string, answer: any)
 	end
 	if ok and target then
 		tern.kv.set("agent:" .. answer.review, target)
+		rounds[answer.review] = { pane = target, queued = queued }
 	end
 	send(cx, { op = "asked", ask = ask_id, ok = ok, agent = if target then "pane " .. tostring(target) else nil })
 	if not ok then
@@ -597,6 +638,41 @@ local SHARED_CMDS: { { id: string, title: string, keys: { string }, cmd: string,
 for _, def in SHARED_CMDS do
 	block_cmd(GIT_KIND, "git-" .. def.id, def.title, def.keys, def.cmd, def.icon)
 	block_cmd(DOC_KIND, "doc-" .. def.id, def.title, def.keys, def.cmd, def.icon)
+end
+
+-- Interrupts only the agent this review's open round went to.
+local function stop_agent(cx: WindowCx)
+	local pane = cx.session:focused()
+	if not pane then
+		return
+	end
+	send(cx, { op = "rv", pane = pane }):next(function(answer, err, cx2)
+		if not cx2 then
+			return
+		end
+		local rv = answer and answer.rv
+		local r = if err or type(rv) ~= "string" then nil else rounds[rv]
+		if not r or not busy(cx2, r.pane) then
+			cx2:toast("info", "No agent is working on this review")
+		elseif r.queued then
+			-- Ctrl-C would stop the other work and leave the queued round.
+			cx2:toast("info", "Not stopped: the agent was busy with other work", "Stop it in pane " .. tostring(r.pane))
+		else
+			cx2.agents:interrupt(r.pane)
+			end_rounds(cx2, r.pane, "interrupted")
+		end
+	end)
+end
+
+for _, def in { { id = "git-stop-agent", block = GIT_KIND }, { id = "doc-stop-agent", block = DOC_KIND } } do
+	tern.command({
+		id = def.id,
+		title = "Review: stop agent",
+		block = def.block,
+		keys = { "shift+s" },
+		icon = "x",
+		run = stop_agent,
+	})
 end
 
 local GIT_ONLY_CMDS: { { id: string, title: string, keys: { string }, cmd: string } } = {

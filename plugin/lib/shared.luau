@@ -2,6 +2,7 @@
 -- Host-wide state shared by every review block: which blocks are open, the
 -- one `trv watch` child, agent asks, pending comments and selections.
 
+local model = require("./model")
 local trv = require("./trv")
 
 local M = {}
@@ -78,7 +79,18 @@ local function send(line: string)
 	end
 end
 
+type Round = {
+	thread: string?, -- the only thread asked about; nil: every waiting one
+	threads: { string }?, -- what the agent has to answer, once read
+	finish: string?, -- how its turn ended
+	checking: boolean,
+	again: boolean,
+}
+
+local rounds: { [string]: Round } = {}
+
 local start_watcher: () -> ()
+local check_round: (rv: string) -> ()
 
 local function on_line(line: string)
 	local ok, v = pcall(tern.json.decode, line)
@@ -95,6 +107,7 @@ local function on_line(line: string)
 	if type(rv) ~= "string" then
 		return
 	end
+	check_round(rv)
 	for _, e in blocks do
 		if e.rv == rv then
 			local okh, err = pcall(function()
@@ -164,6 +177,8 @@ function M.watch(pane: number, rv: string, cursor: number)
 		M.unwatch(pane)
 	end
 	e.rv = rv
+	-- A review reopened during a round still waits for its agent.
+	e.state.waiting_agent = rounds[rv] ~= nil
 	cursors[rv] = math.max(cursors[rv] or 0, cursor)
 	counts[rv] = (counts[rv] or 0) + 1
 	if watcher == nil then
@@ -212,6 +227,90 @@ end
 
 function M.watcher_running(): boolean
 	return watcher ~= nil
+end
+
+-- ---------- rounds an agent is working on ----------
+
+-- Tells the blocks that wait for `rv`'s agent. `ask` is the dock's status.
+local function show_round(rv: string, status: string, msg: string, ask: string)
+	for _, e in blocks do
+		local s = e.state
+		if e.rv == rv and s.waiting_agent then
+			s.waiting_agent = status == "working" or status == "blocked"
+			s.ask = { status = ask, msg = msg }
+			pcall(function()
+				s.cx:status(status, { msg = msg })
+				s.cx:render()
+			end)
+		end
+	end
+end
+
+-- Ends `rv`'s round once its threads are answered or its agent's turn ended.
+check_round = function(rv: string)
+	local r = rounds[rv]
+	if not r then
+		return
+	end
+	if r.checking then
+		r.again = true
+		return
+	end
+	r.checking = true
+	trv.run({ "thread", "list", rv, "--waiting" }, nil, function(out, err)
+		r.checking = false
+		if rounds[rv] ~= r then
+			return
+		end
+		local waiting: { string }? = nil
+		if not err then
+			local ids: { string } = {}
+			for _, t in out.threads do
+				table.insert(ids, t.id)
+			end
+			waiting = ids
+			if not r.threads then
+				local only = r.thread
+				r.threads = if not only then ids elseif table.find(ids, only) then { only } else {}
+			end
+		end
+		if r.again then
+			r.again = false
+			check_round(rv)
+			return
+		end
+		local total = if r.threads then #r.threads else nil
+		local left = if r.threads and waiting then model.round_left(r.threads, waiting) else nil
+		if r.finish or (total and total > 0 and left == 0) then
+			rounds[rv] = nil
+			local status, msg, retry = model.round_end(r.finish, total, left)
+			show_round(rv, status, msg, if retry then "failed" else "done")
+		end
+	end)
+end
+
+-- An agent got `rv`'s waiting threads, or only `thread`. With a round still
+-- open the new one covers every waiting thread.
+local function begin_round(rv: string, thread: string?)
+	rounds[rv] = { thread = if rounds[rv] then nil else thread, checking = false, again = false }
+	check_round(rv)
+end
+
+-- What the agent working on `rv` did: "waiting_input", "working", or how its
+-- turn ended.
+function M.round_event(rv: string, what: string)
+	local r = rounds[rv]
+	if not r then
+		return
+	end
+	if what == "waiting_input" then
+		show_round(rv, "blocked", "agent needs your input", "blocked")
+	elseif what == "working" then
+		show_round(rv, "working", "waiting for the agent", "asked")
+	else
+		r.finish = what
+		check_round(rv)
+	end
 end
 
 -- ---------- one-time tokens (asks, selections) ----------
@@ -310,6 +409,7 @@ function M.asked(id: string, ok: boolean, agent: any)
 	asks[id] = nil
 	if ok then
 		update(a, "asked", if type(agent) == "string" then "asked " .. agent else "asked the agent")
+		begin_round(a.answer.review, a.answer.thread)
 	else
 		update(a, "failed", "not delivered; press a to retry")
 	end

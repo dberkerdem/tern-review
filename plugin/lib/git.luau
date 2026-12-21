@@ -539,10 +539,6 @@ load = function(s: State)
 				end
 			end
 		end
-		if s.waiting_agent and out.review.counts.waiting == 0 then
-			s.waiting_agent = false
-			s.cx:status("done", { msg = "agent answered " .. out.review.id })
-		end
 		if diff_ready(s) then
 			build_rows(s)
 			finish_navigation(s)
@@ -1473,6 +1469,7 @@ local function build_view(s: State): (any, string?, string?)
 		unread_total = unread_total,
 		menu_label = "Diff Options",
 		sending = s.ask ~= nil and s.ask.status == "sending",
+		waiting_agent = s.waiting_agent,
 		menu_items = menu_items,
 	})
 

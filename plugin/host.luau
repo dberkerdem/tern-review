@@ -31,6 +31,12 @@ tern.on("message", function(ev, cx)
 	elseif op == "asked" then
 		shared.asked(data.ask, data.ok == true, data.agent)
 		return true
+	elseif op == "round" then
+		shared.round_event(data.rv, data.what)
+		return true
+	elseif op == "rv" then
+		local e = shared.entry(data.pane)
+		return { rv = (e and e.rv) or tern.json.null }
 	elseif op == "selection" then
 		shared.selection(data.token, data.ranges, if type(data.text) == "string" then data.text else nil)
 		return true
