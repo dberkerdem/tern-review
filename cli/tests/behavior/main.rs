@@ -684,4 +684,9 @@ fn review_open_runs_tern_and_recreates_a_missing_pointer() {
     let rv2 = env2.doc_review(&repo2, "a.md", "a\n");
     let e = env2.trv(&["review", "open", &rv2]).fails(1);
     assert!(e["error"].as_str().unwrap().contains("'tern'"));
+
+    // Inside a Tern pane the running Tern (TERN_EXE) opens it, with no tern on PATH.
+    env2.extra_env.push(("TERN_EXE".into(), script.display().to_string()));
+    env2.trv(&["review", "open", &rv2]).ok();
+    assert!(std::fs::read_to_string(&log).unwrap().contains(&format!("{rv2}.review")));
 }

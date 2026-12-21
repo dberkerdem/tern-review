@@ -111,7 +111,7 @@ trv review open rv_42
 
 ### Requirements on `PATH`
 
-`git` and `tern` must be on the `PATH` that Tern's daemon sees; a missing program gives a clear error naming it. The plugin has a `cli_path` setting to locate `trv` itself.
+The plugin needs `git` on the `PATH` that Tern's daemon sees (`trv` runs it), and finds `trv` itself through the login shell or its `cli_path` setting. It never runs `tern`: it talks to Tern through the plugin API. Only `trv review open`, run from a shell or an agent, starts `tern open`; inside a Tern pane it uses the running Tern (`TERN_EXE`), elsewhere `tern` must be on `PATH`.
 
 ## What ships
 

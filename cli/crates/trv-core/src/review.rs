@@ -818,7 +818,9 @@ pub fn open(ctx: &mut Ctx, row: &ReviewRow) -> Result<ReviewOpened> {
         ctx.notes.push(format!("pointer file was missing; wrote {}", pointer.display()));
     }
     let p = pointer.to_string_lossy().into_owned();
-    let out = crate::exec::run("tern", &["open", &p], None, None, ctx.git.timeout)?;
+    // Inside a Tern pane, TERN_EXE names the running Tern, so no PATH lookup is needed.
+    let tern = std::env::var("TERN_EXE").unwrap_or_else(|_| "tern".to_string());
+    let out = crate::exec::run(&tern, &["open", &p], None, None, ctx.git.timeout)?;
     if !out.success {
         return Err(TrvError::internal(format!("tern open failed: {}", out.stderr_str())));
     }
