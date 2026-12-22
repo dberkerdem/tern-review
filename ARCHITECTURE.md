@@ -846,3 +846,58 @@ The goal is the full product, MUST and SHOULD; no throwaway spike. The CLI comes
 | NFR-5 | 4.2 (`user_version` migrations) |
 | NFR-6 | 5.1, 9 (milestone 4) |
 | NFR-7 | CLI.md section 12 |
+
+## 13. Decided, not built yet
+
+Decided 2026-12-22. The sections above describe the code as it is today.
+
+### 13.1 Review in Tern's own views
+
+The user reads and comments in Tern's git review and file blocks. The plugin supplies the threads and talks to the agent; `trv` stays the only store for threads.
+
+- There is no "start review" step: the first comment creates the review or reuses the active one.
+- One review covers one checkout or one folder. A document outside git and a document in a repo are two reviews.
+- `review-git` goes away once Tern shows threads in its own diff. `review-doc` shrinks to the thread list once Tern shows notes on file blocks.
+
+### 13.2 Remove `trv watch`
+
+Tern already watches the repositories its git views show, so `trv watch` does the same work twice. Each job gets another source, then the command is deleted:
+
+| Today `trv watch` reports | Replaced by | Needs from Tern |
+|---|---|---|
+| Commits, checkouts, moved refs | Tern's `git_changed` event, then `trv review refresh RV` | `git_changed` (does not exist yet) |
+| Edits to a reviewed document | Tern's `file_changed` event, then `trv review refresh RV` | `file_changed` (does not exist yet) |
+| Agent replies and other writes to `reviews.db` | The plugin reads `reviews.stamp` once a second while a review is shown. Its content changes on every write and never on a read | Nothing |
+
+- The stamp check can be built first. `trv watch` stays until both events exist; removing it earlier would lose live updates for commits and edits.
+- Tern sees a repository only while one of its git views shows it, and a document only while it is open. Both are true for the review on screen. A review that comes back on screen is refreshed once.
+- Deleting it removes the `watch` command, its `watch_events` in `trv schema`, its tests, and the watcher manager in `plugin/lib/shared.luau`.
+
+### 13.3 A round and its agent
+
+The states live in memory only. After a restart of Tern the round is `Idle`; the threads still say whose turn it is, because that is who wrote last.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Idle
+    Idle --> Sending: user sends
+    Sending --> Working: agent takes it
+    Sending --> Queued: agent is busy
+    Sending --> Ended: not delivered
+    Queued --> Working: agent is free
+    Queued --> Ended: agent is gone
+    Working --> NeedsYou: agent_state waiting_input
+    NeedsYou --> Working: agent_state working
+    Working --> Stopping: user stops
+    NeedsYou --> Stopping: user stops
+    Stopping --> Ended: agent rests
+    Stopping --> Working: it did not stop
+    Working --> Ended: turn is over or all answered
+    Ended --> Sending: user retries
+    Ended --> Idle: all answered
+```
+
+- `Ended` is one state with a reason: finished, failed, stopped, closed, left this window, or not delivered. The reason changes the text and whether Retry is offered.
+- Sending while the agent works adds the new threads to the same round.
+- Stop is refused while `Queued`: Ctrl-C would stop the agent's other work, and Tern cannot cancel a queued prompt.
+- Only `Queued` is missing in the code today; it shows as "waiting for the agent".
