@@ -901,3 +901,11 @@ stateDiagram-v2
 - Sending while the agent works adds the new threads to the same round.
 - Stop is refused while `Queued`: Ctrl-C would stop the agent's other work, and Tern cannot cancel a queued prompt.
 - Only `Queued` is missing in the code today; it shows as "waiting for the agent".
+
+### 13.4 Tern owns the agent contract
+
+The plugin talks to agents only through Tern: `cx.agents` to ask and stop, `agent_state`, `agent_finished` and `pane_closed` to follow. It has no code for one agent and installs no hooks into one, so every agent that Tern supports works the same way.
+
+- When an agent behaves differently, the fix belongs in Tern.
+- One exception today: Stop sends omp's own interrupt (`omp_composer` and `interrupt` in `plugin/window.luau`), because `cx.agents:interrupt` does not stop omp ([stencil-hq/tern#347](https://github.com/stencil-hq/tern/issues/347)). Once that is fixed, both functions are replaced by a plain `cx.agents:interrupt`.
+- What an agent does to a thread is not part of this contract. It uses `trv`, whichever agent it is.
