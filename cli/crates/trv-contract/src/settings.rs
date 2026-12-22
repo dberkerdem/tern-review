@@ -70,8 +70,8 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "docs.outside_git",
         kind: SettingKind::Bool,
-        default: Some(DefaultValue::Bool(false)),
-        default_note: "false",
+        default: Some(DefaultValue::Bool(true)),
+        default_note: "true",
         description: "Allow document reviews outside a git checkout (pointers in DATA/docs/)",
     },
     Setting {

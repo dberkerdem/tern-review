@@ -62,19 +62,19 @@ fn doc_anchor_moves_then_goes_outdated_then_comes_back() {
 }
 
 #[test]
-fn outside_git_off_then_on() {
+fn outside_git_works_unless_turned_off() {
     let env = Env::new();
     let dir = env.cwd.join("notes");
     std::fs::create_dir_all(dir.join("sub")).unwrap();
     std::fs::write(dir.join("a.md"), "a\n").unwrap();
     std::fs::write(dir.join("sub/b.md"), "b\n").unwrap();
-    env.trv_at(&dir, &["review", "create", "--doc", "a.md", "--doc", "sub/b.md"]).fails(2);
-    env.trv(&["config", "set", "docs.outside_git", "true"]).ok();
     let r = env.trv_at(&dir, &["review", "create", "--doc", "a.md", "--doc", "sub/b.md"]).ok();
     assert_eq!(r["review"]["root"], dir.to_str().unwrap());
     let s = env.trv(&["review", "show", r["id"].as_str().unwrap()]).ok();
     let paths: Vec<&str> = s["documents"].as_array().unwrap().iter().map(|d| d["path"].as_str().unwrap()).collect();
     assert_eq!(paths, ["a.md", "sub/b.md"]);
+    env.trv(&["config", "set", "docs.outside_git", "false"]).ok();
+    env.trv_at(&dir, &["review", "create", "--doc", "a.md"]).fails(2);
 }
 
 #[test]

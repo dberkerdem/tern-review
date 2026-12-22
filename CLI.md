@@ -54,7 +54,7 @@ Short aliases for the nouns used most: `r` (review), `t` (thread).
 ```sh
 trv review create --base origin/main                            # code review of this branch
 trv review create --base origin/main --agent-command "my-agent" # code review pinned to an agent command
-trv review create --doc docs/design.md                          # document review (inside git; outside needs docs.outside_git)
+trv review create --doc docs/design.md                          # document review (inside or outside git)
 trv review create --doc docs/design.md --reuse                  # same, but return the active review of this file if one exists
 trv review list --file docs/design.md                           # active reviews that include this file
 trv review show rv_42 --combined                                # combined branch diff (base..HEAD)
@@ -77,7 +77,7 @@ trv thread reply rv_42 c3 --outcome fixed --body "added a guard and a test"
 trv round send rv_42 --as reviewer                              # reviewer: send all drafts
 trv review close rv_42 --as reviewer --state approved           # reviewer: approve and close
 trv prune --keep 30d --dry-run
-trv config set docs.outside_git true
+trv config set docs.outside_git false
 trv schema
 ```
 
@@ -181,7 +181,7 @@ Default contents of `DATA`:
 | `config.toml` | Settings (section 5) | `--config` / `TRV_CONFIG` |
 | `reviews.db` | Central SQLite database for all reviews of all checkouts | `store.path` |
 | `reviews.stamp` | Watch stamp touched after each commit (same folder as `reviews.db`) | Follows `store.path` |
-| `docs/` | `.review` pointer files for documents outside git (only when `docs.outside_git = true`) | Follows `DATA` |
+| `docs/` | `.review` pointer files for documents outside git | Follows `DATA` |
 
 Tern also keeps the plugin's `kv.json` in `DATA`; `trv` never touches it.
 
@@ -197,7 +197,7 @@ Settings live in one TOML file, `DATA/config.toml` by default (moved by `--confi
 # keep_days = 30          # default for trv prune --keep
 
 [docs]
-# outside_git = false
+# outside_git = true
 
 [review]
 # severity = "question"   # question | nit | blocking
@@ -222,7 +222,7 @@ Settings live in one TOML file, `DATA/config.toml` by default (moved by `--confi
 |---|---|---|---|
 | `store.path` | path | `DATA/reviews.db` | Path to the central SQLite database |
 | `store.keep_days` | int, 1-3650 | `30` | Default age for `trv prune --keep` |
-| `docs.outside_git` | bool | `false` | Allow document reviews outside a git checkout (pointers in `DATA/docs/`) |
+| `docs.outside_git` | bool | `true` | Allow document reviews outside a git checkout (pointers in `DATA/docs/`) |
 | `review.severity` | enum | `question` | Default severity of a new comment (`question`, `nit`, `blocking`) |
 | `review.default_base` | string | remote default branch | Default `--base` for `trv review create` when omitted |
 | `review.open_markdown` | bool | `false` | Read by the Tern plugin: open every Markdown file in the review view instead of Tern's editor |
@@ -238,7 +238,7 @@ Settings live in one TOML file, `DATA/config.toml` by default (moved by `--confi
 trv config path                          # which config file is in use and why (flag, env, default)
 trv config list                          # every key: effective value, source, description
 trv config get docs.outside_git
-trv config set docs.outside_git true     # writes the file, keeps comments and order
+trv config set docs.outside_git false    # writes the file, keeps comments and order
 trv config reset docs.outside_git        # removes the key from the file
 ```
 
@@ -309,7 +309,7 @@ Always JSON, exit `0`, no side effects, needs no checkout. Generated from the cl
   "global_flags": [{ "name": "--as", "env": "TRV_AS" }],
   "payloads": { "ThreadReply": { "type": "object", "properties": { } } },
   "enums": { "severity": ["question", "nit", "blocking"], "outcome": ["fixed", "pushback", "question"], "review_state": ["active", "approved", "closed"] },
-  "settings": [{ "key": "docs.outside_git", "kind": "bool", "default": "false", "env": "TRV_DOCS_OUTSIDE_GIT", "description": "..." }],
+  "settings": [{ "key": "docs.outside_git", "kind": "bool", "default": "true", "env": "TRV_DOCS_OUTSIDE_GIT", "description": "..." }],
   "paths": { "config": "TRV_CONFIG", "data": "TRV_DATA" },
   "watch_events": ["event", "doc-changed", "commits-changed", "review-gone", "watch-error"],
   "exit_codes": { "0": "ok", "1": "error", "2": "invalid", "3": "busy", "4": "not_found", "5": "conflict", "77": "denied" }
@@ -360,7 +360,7 @@ The CLI is the product's core, so it carries most of the tests. Every test check
 | Unit | Pure logic is right on hard inputs: anchor re-finding (moved text, duplicate quotes, deleted text, CRLF, emoji and other non-ASCII text), Markdown block splitting with reference links and footnotes, `--range` byte-offset checks, patch-id mapping after a rebase, config parsing and precedence, store id parsing | `#[test]` next to the code, table-driven cases |
 | Contract | The public contract holds: every command's JSON matches its schema in `trv schema`; every error has a kind, the right exit code and a hint naming a real command; doc and `SKILL.md` examples are real commands | Runs the built `trv` binary |
 | Behavior | Each command does what it says and nothing else: state transitions, reviewer-only verbs exit 77 for agents, `--dry-run` changes nothing, `--key` makes `thread add` idempotent, reads never write | Binary against a temp `DATA` folder and temp git repos |
-| User flows | Whole journeys, as a person or agent runs them: create a document review, comment, send, agent lists waiting threads, edits the file, replies `fixed`, reviewer resolves; code review across a rebase; worktree deleted then `trv prune`; review outside git with the setting off then on | Scripted scenarios, one file per flow, real `git` |
+| User flows | Whole journeys, as a person or agent runs them: create a document review, comment, send, agent lists waiting threads, edits the file, replies `fixed`, reviewer resolves; code review across a rebase; worktree deleted then `trv prune`; review outside git, then with the setting turned off | Scripted scenarios, one file per flow, real `git` |
 | Concurrency | Several writers never corrupt state or reuse ids: parallel `thread add` from many processes, writer during `watch`, busy timeout gives exit 3 | Spawned processes, asserted final state |
 | `watch` | No event is lost or duplicated: `--since` catch-up, file edits via rename-on-save, `git commit` and `git rebase` in a linked worktree | Binary with real file changes |
 | Migration | Every older database version opens and migrates; a newer one exits 1 | Fixture databases per schema version |

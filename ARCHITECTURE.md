@@ -220,7 +220,7 @@ All reviews of all checkouts live in **one central SQLite database**, `DATA/revi
 | Case | Pointer file | Block folder | ⇧⌘F searches |
 |---|---|---|---|
 | Review in a git checkout (main or worktree) | `<checkout root>/.tern-review/rv_N.review` | `.tern-review/` | The git root (Tern's project search walks up to it) |
-| Documents outside any git repo (only when `docs.outside_git = true`; off by default) | `DATA/docs/rv_N.review` | `DATA/docs/` | `DATA/docs/` (no repo to search) |
+| Documents outside any git repo (unless `docs.outside_git = false`) | `DATA/docs/rv_N.review` | `DATA/docs/` | `DATA/docs/` (no repo to search) |
 
 A routed block's folder is the folder of the `.review` pointer file that was opened (`view/file/opening.rs`). For documents outside git nothing is written next to the documents (LIFE-4).
 
@@ -235,7 +235,7 @@ A routed block's folder is the folder of the `.review` pointer file that was ope
 
 How the CLI finds `DATA`: `--data` / `TRV_DATA`, then `TERN_PLUGIN_DATA` when set (Tern sets it for every process the plugin starts, `tern-plugins/src/api/process.rs`), else `$TERN_CONFIG_DIR/plugin-data/tern-review/`, else the OS state folder (`app/tern/src/daemon/state.rs` `state_dir`). So an agent in a plain shell reaches the same folder as the plugin.
 
-Layout of `DATA`: `config.toml` (settings, hand-editable, moved by `--config` / `TRV_CONFIG`), `reviews.db` and `reviews.stamp` (moved by `store.path`), and `docs/` (pointer files when `docs.outside_git = true`). Tern keeps the plugin's `kv.json` there too; `trv` never touches it.
+Layout of `DATA`: `config.toml` (settings, hand-editable, moved by `--config` / `TRV_CONFIG`), `reviews.db` and `reviews.stamp` (moved by `store.path`), and `docs/` (pointer files of documents outside git). Tern keeps the plugin's `kv.json` there too; `trv` never touches it.
 
 `trv review create` adds `/.tern-review/` once to the file `git rev-parse --git-path info/exclude` names. That file is shared by all worktrees of a repo. Tested: the main checkout and a linked worktree both show a clean `git status`, and `git worktree remove` deletes the pointer folder with the worktree.
 

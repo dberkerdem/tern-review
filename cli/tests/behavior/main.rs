@@ -81,19 +81,19 @@ fn doc_review_in_main_checkout_and_worktree_keeps_git_status_clean() {
 }
 
 #[test]
-fn outside_git_is_off_by_default_and_uses_data_docs_when_on() {
+fn outside_git_is_on_by_default_and_uses_data_docs() {
     let env = Env::new();
     let dir = env.cwd.join("plain");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("n.md"), "note\n").unwrap();
-    let e = env.trv_at(&dir, &["review", "create", "--doc", "n.md"]).fails(2);
-    assert!(e["error"].as_str().unwrap().contains("docs.outside_git"));
-    env.trv(&["config", "set", "docs.outside_git", "true"]).ok();
     let r = env.trv_at(&dir, &["review", "create", "--doc", "n.md"]).ok();
     let pointer = env.data.join("docs").join(format!("{}.review", r["id"].as_str().unwrap()));
     assert!(pointer.is_file());
     assert_eq!(r["review"]["pointer"], pointer.to_str().unwrap());
     assert!(std::fs::read_dir(&dir).unwrap().count() == 1, "nothing written next to the document");
+    env.trv(&["config", "set", "docs.outside_git", "false"]).ok();
+    let e = env.trv_at(&dir, &["review", "create", "--doc", "n.md"]).fails(2);
+    assert!(e["error"].as_str().unwrap().contains("docs.outside_git"));
 }
 
 #[test]

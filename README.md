@@ -96,7 +96,7 @@ Document review comes first; code review second.
 
 - All reviews of all checkouts live in one central SQLite database, `reviews.db`, inside Tern's per-plugin data folder (macOS: `~/Library/Application Support/Tern/plugin-data/tern-review/`). Move it with `store.path` in `config.toml`.
 - Each checkout keeps only a tiny pointer file `<repo>/.tern-review/rv_42.review` (`{"v":1,"id":42}`), hidden from git via `info/exclude`, so `tern open` places the block in the repo and ⇧⌘F searches it.
-- Documents outside git are off by default; `trv config set docs.outside_git true` turns them on. Their pointer files live in `DATA/docs/`.
+- Documents outside git work too. Their pointer files live in `DATA/docs/`; nothing is written next to the document. `trv config set docs.outside_git false` turns this off.
 - Deleting a worktree leaves its reviews in `reviews.db`; reads mark them `"orphaned": true`.
 - Cleanup is always explicit: `trv prune --keep 30d` (removes old approved/closed and old orphaned reviews) and `trv review rm RV`. Both support `--dry-run`.
 

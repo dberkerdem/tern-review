@@ -166,7 +166,7 @@ impl Config {
         self.val("store.keep_days").as_u64().unwrap_or(30) as u32
     }
     pub fn outside_git(&self) -> bool {
-        self.val("docs.outside_git").as_bool().unwrap_or(false)
+        self.val("docs.outside_git").as_bool().unwrap_or(true)
     }
     pub fn severity(&self) -> Severity {
         self.val("review.severity").as_str().and_then(|s| s.parse().ok()).unwrap_or(Severity::Question)
@@ -409,7 +409,7 @@ mod tests {
         assert_eq!(c.get("limits.exec_timeout_ms").unwrap(), (&Value::from(400), ValueSource::Flag));
         assert_eq!(c.get("limits.busy_ms").unwrap(), (&Value::from(200), ValueSource::Env));
         assert_eq!(c.get("store.keep_days").unwrap(), (&Value::from(7), ValueSource::File));
-        assert_eq!(c.get("docs.outside_git").unwrap(), (&Value::from(false), ValueSource::Default));
+        assert_eq!(c.get("docs.outside_git").unwrap(), (&Value::from(true), ValueSource::Default));
         assert_eq!(c.store_path(), dir.join("reviews.db"));
     }
 

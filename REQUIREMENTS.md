@@ -72,7 +72,7 @@ MUST = first usable version of that target. SHOULD = later.
 | DOC-7 | Plain text and config files. | SHOULD |
 | DOC-8 | Mark a file of a document review as viewed. | MUST |
 | DOC-9 | Annotate from Tern's own file block (formatted Markdown with a caret): select text with the mouse or ⇧⌘ + arrows, or select nothing, then press one shortcut; the thread gets exactly the selected text, or the caret's line. | MUST |
-| DOC-10 | Review on first comment: commenting on a file that has no review creates the review, then the thread. Just opening or reading a file writes nothing. Outside git this works only when the setting for documents outside git is on. | MUST |
+| DOC-10 | Review on first comment: commenting on a file that has no review creates the review, then the thread. Just opening or reading a file writes nothing. This works outside git too, unless the setting for documents outside git is turned off. | MUST |
 | DOC-11 | Threads show inline directly under the block of text they belong to, with all messages and an inline multi-line reply field. | MUST |
 
 ### 4.4 Code review (`git`)
@@ -152,7 +152,7 @@ MUST = first usable version of that target. SHOULD = later.
 | LIFE-1 | All reviews live in one central SQLite database (`reviews.db`) inside Tern's per-plugin data folder (`DATA`), movable with `store.path`. Each checkout holds only a tiny `.tern-review/rv_N.review` pointer file, hidden from git via `info/exclude`. | MUST |
 | LIFE-2 | No daemon, service, or cron job. Nothing runs when no review is open, except CLI calls agents make. | MUST |
 | LIFE-3 | Deleting a worktree leaves its reviews in the central database; `orphaned` is computed on read when the root folder is gone, never stored. | MUST |
-| LIFE-4 | Reviews of documents outside any git repo are turned on with a CLI setting (`docs.outside_git`, off by default). When on, their `.review` pointer files live in `DATA/docs/`, and nothing is written next to the documents. | MUST |
+| LIFE-4 | Documents outside any git repo can be reviewed by default; a CLI setting (`docs.outside_git`) turns this off. Their `.review` pointer files live in `DATA/docs/`, and nothing is written next to the documents. | MUST |
 | LIFE-5 | Explicit removal commands, each with `--dry-run`: `trv prune --keep 30d` (default from `store.keep_days`) removes old approved/closed and old orphaned reviews; `trv review rm RV` removes one review. A restored block whose review is gone says so. | MUST |
 
 ## 5. Non-functional requirements
