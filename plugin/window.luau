@@ -4,6 +4,7 @@
 -- and agent asks.
 
 local model = require("./lib/model")
+local native = require("./lib/native")
 
 local DOC_KIND = "tern-review.review-doc"
 local GIT_KIND = "tern-review.review-git"
@@ -42,7 +43,7 @@ end
 
 -- Opens a review pointer: focuses a block already showing it, else opens
 -- the right block kind beside the focused pane.
-local function open_pointer(cx: WindowCx, pointer: string, how: How?)
+local function open_pointer(cx: WindowCx, pointer: string, how: How?, thread: string?, working: boolean?)
 	send(cx, { op = "resolve", pointer = pointer }):next(function(answer, err, cx2)
 		if not cx2 then
 			return
@@ -53,18 +54,24 @@ local function open_pointer(cx: WindowCx, pointer: string, how: How?)
 		end
 		if answer.pane then
 			cx2.layout:focus(answer.pane)
+			if thread then
+				send(cx2, { op = "select", pane = answer.pane, thread = thread, working = working })
+			end
 			return
 		end
 		if answer.pending then
 			return
 		end
 		local kind = if answer.kind == "git" then GIT_KIND else DOC_KIND
-		local pane = cx2:new_block(kind, { pointer }, how or "default")
+		local args = if thread then { pointer, thread, if working then "working" else "combined" } else { pointer }
+		local pane = cx2:new_block(kind, args, how or "default")
 		if not pane then
 			cx2:toast("error", "Cannot open the review", "The tern-review plugin does not run on this host")
 		end
 	end)
 end
+
+native.start(open_pointer)
 
 local function is_local(cx: WindowCx, host: string): boolean
 	local ok, hosts = pcall(function()
@@ -344,7 +351,7 @@ tern.route.link(function(link, cx)
 end)
 
 tern.on("annotation", function(ev, cx)
-	if ev.act == "click" then
+	if ev.act == "click" and not ev.path then
 		send(cx, { op = "select", pane = ev.pane, thread = ev.id })
 		return true
 	end

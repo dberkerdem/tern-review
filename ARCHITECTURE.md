@@ -93,7 +93,7 @@ icon = "code-review"
 palette = false
 ```
 
-No `[ui.*]` entry: a package with any UI entry mounts a UI bundle for every one of its blocks, and the block's host `view` is then ignored. Both blocks are host views.
+Both blocks are host views. They need no `[ui.*]` entry.
 
 Block kinds are always written fully qualified: `tern-review.review-doc`, `tern-review.review-git`. Block `args` are strings: `{review_file}`.
 
@@ -180,6 +180,14 @@ stateDiagram-v2
 Facts from Tern this relies on:
 - A block's `init` runs when it opens, including when Tern restores tabs. Its host `unmount` runs when it closes, however it closes (`tern-plugins/src/block/input.rs`, `host/worker.rs` `take_block`; `guides/blocks.md`).
 - Tern does not kill spawned children on reload; it closes their stdin (`guides/io`). The watcher therefore exits on stdin end.
+
+### Native review notes
+
+On Tern builds with `review_changed`, the window reads `cx.git:review` when a local review opens or changes. It also checks existing panes at startup. A file or viewed-mark change keeps the current all-files set. A source change discards it; `git_changed` invalidates only panes for `ev.repo`. The host refreshes matching active reviews asynchronously through `trv`, and sends the window bounded summaries, not the diffs. A generation check and fresh comparison of repo and source precede one `cx.git:annotate` replacement. Closing the pane releases the subscription. A Git `annotation` click (including Enter) supplies a path and a review-qualified thread id; a surface click still selects a document thread.
+
+Commit threads carry a SHA. Branch and working-tree threads share a null SHA, so an explicit branch tip and base or an unstaged scope alone are not proof: compare every line of the stored quote to the corresponding side of the requested `trv` diff. The native unstaged new side is the worktree; its old side is the index, so exclude old-side anchors for staged paths, rename sources and conflicts. Unverified anchors do not contribute to notes or counts. Tern accepts 256 notes and 512 file badges per replacement; on overflow the window points to the full review.
+
+The same `trv watch` child serves blocks and native reviews. A native window waits on a deferred host reply for the next write, renewing the subscription while open. The watcher requires an existing review id: only when no review matches does the window compare the `reviews.stamp` contents once a second to discover the first one. This file is next to the configured database, not necessarily in `DATA`.
 
 ### 3.1 Change watching
 
@@ -448,7 +456,7 @@ sequenceDiagram
     Host-->>Win: deferred ev:reply: {review, round, thread?} or false
     Note over Win: inside :next(function(answer, err, cx) ... end)
     Win->>Win: pick agent
-    Win->>Agent: pcall(cx.agents:ask, pane, prompt)
+    Win->>Agent: cx.agents:try_ask(pane, prompt)
     Win->>Host: cx.hosts:send("local", {op = "asked", ask = "a7", ok})
 ```
 
@@ -458,16 +466,16 @@ Rules:
 - **The link carries only a one-time ask id.** The host mints it per ask attempt, keeps `{review, round, thread}` for it, and answers a claim for it once. A link printed by another program, or written inside a reviewed document (an `md` node draws links in the review block), has no valid id and does nothing (TERN-9). The prompt is built from fixed text and the values the host returns, never from link text.
 - **Only the pressing client asks.** `cx:open` called synchronously inside a key or event handler goes only to the client that sent that key or event (`host/worker.rs` `open_target`). Key events carry no `window` field, so this is the only way to target one client. A `cx:open` from a later process callback would reach every client showing the window (Mac, web, phone).
 - **The ask waits for the round.** The host answers the claim only after `send` has committed (a deferred `ev:reply`), and answers `false` if it failed.
-- **Errors are handled.** `ask` runs in `pcall`, and the handler always returns `{handled = true}`, so a failed ask never falls through to the system. Two failure cases, both shown on the block with "press `a` to retry":
+- **Errors are handled.** `try_ask` runs in `pcall`, and the handler always returns `{handled = true}`, so a failed ask never falls through to the system. Two failure cases, both shown on the block with "press `a` to retry":
   - No claim reaches the host within 2 s: "no window took the ask".
   - The host answered the claim, but no `asked` with `ok = true` arrives within 10 s of that answer: "not delivered".
 - **No double asks.** While an ask id for the same round or thread is in flight, `a` does not mint a new one. A retry after a failure mints a new id.
-- **Busy agents.** From Tern source (`plugins/ops/agents.rs` `submit`): terminal agents get the prompt typed when ready; when input is not ready Tern holds one pending prompt and delivers it later; a second ask while one is pending fails with "agent already has a pending prompt". Since every ask says "answer the waiting threads", that error is treated as success.
+- **Busy agents.** `try_ask` reports `accepted`, `queued`, `busy` or `exited`. Only a prompt already queued for this review in the same pane can cover a second ask. Do not stop an unrelated turn while our prompt waits.
 
 `Pin agent…` and the palette command `Review: pin agent...` open the same prompt with the current command. An empty submission clears the pin; Esc leaves it unchanged. The review watcher refreshes the dock.
 
 Picking the agent (TERN-7, TERN-10):
-1. **Pinned command** (`review.agent_command` is set via `--agent-command` or `trv review pin RV --command CMD`): check `cx.agents:list()` for a Tern agent pane running that `command`. If found, ask it with `cx.agents:ask`. Otherwise start it with `cx.agents:start({prompt, cwd = review.root, command = review.agent_command})`.
+1. **Pinned command** (`review.agent_command` is set via `--agent-command` or `trv review pin RV --command CMD`): check `cx.agents:list()` for a Tern agent pane running that `command`. If found, ask it with `cx.agents:try_ask`. Otherwise start it with `cx.agents:start({prompt, cwd = review.root, command = review.agent_command})`.
 2. **Not pinned**: `cx.agents:list()` gives `{pane, command, model, cwd, state, last_message}`; keep agents whose `cwd` is inside `review.root`; prefer the one this review used last (`tern.kv` key `rv_42`), then an `idle` one, then the lowest pane id.
 3. **None running**: `cx.agents:start({prompt, cwd = review.root, command = agent.default_command})` (from `config.toml`); an empty value means Tern's default agent.
 
@@ -780,7 +788,7 @@ The goal is the full product, MUST and SHOULD; no throwaway spike. The CLI comes
 | Host views support `md`, `text`, `editor`, and `diff` (`mode = "split"`) nodes | `guides/blocks`, `reference/elements` |
 | `md` node renders Markdown and Mermaid inside a host `view`; `editor` node gives a multi-line text field | `tern docs reference/elements` (`md`, `editor`) |
 | `cx.session:annotate(pane, note)` highlights ranges (`{node, from, to, of = "source"}`) and fires `annotation` on click; `cx.session:selection()` returns `source.ranges` with `node` and source byte offsets | `tern docs reference/api-window` ("Selection sources", "Annotations") |
-| `diff` element has no events | `elements/text` (`diff`) |
+| `diff` reports clicked rows with `actions.line`, `side`, `old` and `new` | `elements/text` (`diff`) |
 | Host `unmount` runs when a block closes | `tern-plugins/src/block/input.rs`, `host/worker.rs`; `guides/blocks` |
 | `tern.process.spawn` streams stdout lines; on reload Tern closes stdin, does not kill | `guides/io` |
 | Find bar searches host-view surfaces, not UI bundles | `view/surface.rs` `find_hits`; `lib/term/src/surface/search.rs` |
@@ -800,7 +808,7 @@ The goal is the full product, MUST and SHOULD; no throwaway spike. The CLI comes
 | 6 | Is word-level selection inside a diff line needed? | No. Code anchors are line ranges (`--lines`); `c` uses the lines covered by a mouse or keyboard selection, or the cursor line. |
 | 7 | Can end-to-end runs use a separate Tern state and `DATA` (`TERN_CONFIG_DIR=<tmp>`)? | Yes. `plugin/tests/e2e-setup.sh` and `e2e-run.sh` run all scenarios in their own daemon and window. |
 | 8 | Are file-block `selection` offsets into the raw file or Tern's buffer, for CRLF and BOM files? | Raw file. The plugin converts them to normalized offsets (drops the BOM, counts `\r\n` as one byte) before `--range`. |
-| 9 | Can a package mix host-view blocks and a UI bundle? | No. Any `[ui.*]` entry makes every block mount a UI bundle. Both blocks are host views (section 2.1). |
+| 9 | Can a package mix host-view blocks and a UI bundle? | Yes on Tern main after #403. Both of ours are host views (section 2.1). |
 | 10 | Is ⌥⌘C free for "Review: comment"? | No. Tern's preset binds it to "copy path", and the preset wins. The command uses ⌃⌥⌘C. |
 
 ## 12. Requirements coverage
@@ -847,7 +855,7 @@ The goal is the full product, MUST and SHOULD; no throwaway spike. The CLI comes
 | NFR-6 | 5.1, 9 (milestone 4) |
 | NFR-7 | CLI.md section 12 |
 
-## 13. Decided, not built yet
+## 13. Longer-term direction
 
 Decided 2026-12-22. The sections above describe the code as it is today.
 
@@ -857,7 +865,7 @@ The user reads and comments in Tern's git review and file blocks. The plugin sup
 
 - There is no "start review" step: the first comment creates the review or reuses the active one.
 - One review covers one checkout or one folder. A document outside git and a document in a repo are two reviews.
-- `review-git` goes away once Tern shows threads in its own diff. `review-doc` shrinks to the thread list once Tern shows notes on file blocks.
+- `review-git` stays until native reviews support the full workflow, not just display and opening of matching notes. `review-doc` shrinks to the thread list once Tern shows notes on file blocks.
 
 ### 13.2 Remove `trv watch`
 
@@ -865,12 +873,11 @@ Tern already watches the repositories its git views show, so `trv watch` does th
 
 | Today `trv watch` reports | Replaced by | Needs from Tern |
 |---|---|---|
-| Commits, checkouts, moved refs | Tern's `git_changed` event, then `trv review refresh RV` | `git_changed` (does not exist yet) |
+| Commits, checkouts, moved refs | `git_changed`, then `trv review show RV --refresh` | Available on main only for repos Tern follows for a Git view |
 | Edits to a reviewed document | Tern's `file_changed` event, then `trv review refresh RV` | `file_changed` (does not exist yet) |
 | Agent replies and other writes to `reviews.db` | The plugin reads `reviews.stamp` once a second while a review is shown. Its content changes on every write and never on a read | Nothing |
 
-- The stamp check can be built first. `trv watch` stays until both events exist; removing it earlier would lose live updates for commits and edits.
-- Tern sees a repository only while one of its git views shows it, and a document only while it is open. Both are true for the review on screen. A review that comes back on screen is refreshed once.
+- `trv watch` stays: a standalone plugin review does not imply an open native Git view or editor, and a hidden view may receive a later event or none. Store writes are independent of Git.
 - Deleting it removes the `watch` command, its `watch_events` in `trv schema`, its tests, and the watcher manager in `plugin/lib/shared.luau`.
 
 ### 13.3 A round and its agent
@@ -907,5 +914,5 @@ stateDiagram-v2
 The plugin talks to agents only through Tern: `cx.agents` to ask and stop, `agent_state`, `agent_finished` and `pane_closed` to follow. It has no code for one agent and installs no hooks into one, so every agent that Tern supports works the same way.
 
 - When an agent behaves differently, the fix belongs in Tern.
-- One exception today: Stop sends omp's own interrupt (`omp_composer` and `interrupt` in `plugin/window.luau`), because `cx.agents:interrupt` does not stop omp ([stencil-hq/tern#347](https://github.com/stencil-hq/tern/issues/347)). Once that is fixed, both functions are replaced by a plain `cx.agents:interrupt`.
+- Stop calls `cx.agents:interrupt`. Tern 1.0.2 and later handle omp's composer action themselves.
 - What an agent does to a thread is not part of this contract. It uses `trv`, whichever agent it is.

@@ -13,7 +13,7 @@ export type Handlers = {
 	-- Highlight notes for the window half.
 	notes: (state: any) -> { any },
 	-- An annotation click asked to select a thread.
-	select: (state: any, thread: string) -> (),
+	select: (state: any, thread: string, working: boolean?) -> (),
 	-- The window's selection for a `c` press. Text can exist without source ranges.
 	selection: ((state: any, ranges: any, text: string?) -> ())?,
 	-- An ask changed state: `status` is "asked", "failed" or "done".
@@ -67,6 +67,26 @@ end
 local watcher: Child? = nil
 local counts: { [string]: number } = {}
 local cursors: { [string]: number } = {}
+-- A window waits for the next write to any review in its native pane.
+-- Long polling gives it a fresh window cx without a second watcher.
+type Subscription = { reviews: { [string]: any }, event: HostMessage, timer: TimerHandle? }
+local waiting: { [number]: Subscription } = {}
+local release: (rv: string) -> ()
+
+local function finish(pane: number, reason: string)
+	local sub = waiting[pane]
+	if not sub then
+		return
+	end
+	waiting[pane] = nil
+	if sub.timer then
+		sub.timer:cancel()
+	end
+	for rv in sub.reviews do
+		release(rv)
+	end
+	sub.event:reply({ reason = reason })
+end
 
 local function send(line: string)
 	if watcher then
@@ -106,6 +126,13 @@ local function on_line(line: string)
 	end
 	if type(rv) ~= "string" then
 		return
+	end
+	if v.kind ~= "watch-error" then
+		for pane, sub in waiting do
+			if sub.reviews[rv] then
+				finish(pane, "changed")
+			end
+		end
 	end
 	check_round(rv)
 	for _, e in blocks do
@@ -167,18 +194,7 @@ start_watcher = function()
 	end
 end
 
--- A block starts showing `rv` (at event `cursor`).
-function M.watch(pane: number, rv: string, cursor: number)
-	local e = blocks[pane]
-	if not e or e.rv == rv then
-		return
-	end
-	if e.rv then
-		M.unwatch(pane)
-	end
-	e.rv = rv
-	-- A review reopened during a round still waits for its agent.
-	e.state.waiting_agent = rounds[rv] ~= nil
+local function retain(rv: string, cursor: number)
 	cursors[rv] = math.max(cursors[rv] or 0, cursor)
 	counts[rv] = (counts[rv] or 0) + 1
 	if watcher == nil then
@@ -188,14 +204,7 @@ function M.watch(pane: number, rv: string, cursor: number)
 	end
 end
 
--- The block stops showing its review (closing, or switching review).
-function M.unwatch(pane: number)
-	local e = blocks[pane]
-	if not e or not e.rv then
-		return
-	end
-	local rv = e.rv :: string
-	e.rv = nil
+release = function(rv: string)
 	counts[rv] = (counts[rv] or 1) - 1
 	if counts[rv] <= 0 then
 		counts[rv] = nil
@@ -208,6 +217,47 @@ function M.unwatch(pane: number)
 			w:close_stdin()
 		end)
 	end
+end
+
+function M.watch(pane: number, rv: string, cursor: number)
+	local e = blocks[pane]
+	if not e or e.rv == rv then
+		return
+	end
+	M.unwatch(pane)
+	e.rv = rv
+	e.state.waiting_agent = rounds[rv] ~= nil
+	retain(rv, cursor)
+end
+
+function M.unwatch(pane: number)
+	local e = blocks[pane]
+	if e and e.rv then
+		release(e.rv)
+		e.rv = nil
+	end
+end
+
+function M.native_wait(pane: number, reviews: { [string]: any }?, ev: HostMessage): any
+	finish(pane, "cancel")
+	if not reviews then
+		return true
+	end
+	for rv, review in reviews do
+		if (cursors[rv] or 0) > review.cursor then
+			return { reason = "changed" }
+		end
+	end
+	for rv, review in reviews do
+		retain(rv, review.cursor)
+	end
+	local sub: Subscription = { reviews = reviews, event = ev }
+	waiting[pane] = sub
+	-- Expire abandoned windows, including a window VM reloaded on its own.
+	sub.timer = tern.timer(60000, function()
+		finish(pane, "renew")
+	end)
+	return nil
 end
 
 function M.unregister(pane: number)
@@ -444,10 +494,10 @@ function M.notes(pane: number): { notes: { any } }
 	return { notes = if e then e.h.notes(e.state) else {} }
 end
 
-function M.select_thread(pane: number, thread: string)
+function M.select_thread(pane: number, thread: string, working: boolean?)
 	local e = blocks[pane]
 	if e then
-		e.h.select(e.state, thread)
+		e.h.select(e.state, thread, working)
 	end
 end
 

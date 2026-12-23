@@ -606,6 +606,67 @@ do
 	eq(ended("done", 0, 0), "done|agent finished|false", "nothing was waiting")
 end
 
+do
+	local overlay = require("../lib/overlay")
+	local function line(id, sha, side, quote)
+		return {
+			id = id, status = "open", severity = "blocking",
+			anchor = { kind = "lines", path = "code.rs", side = side, sha = sha, line_start = 4, line_end = 5, quote = quote },
+			messages = { { author = "reviewer", body = string.rep("a", 2044) .. "日本" } },
+		}
+	end
+	local review = { id = "rv_1", root = "/repo", kind = "git", state = "active", head = "f", base = "main" }
+	local branch = { kind = "branch", tip = "f", base = "main" }
+	eq(overlay.matches(review, "/repo", branch), true, "explicit base matches")
+	eq(overlay.matches(review, "/repo", { kind = "branch", tip = "f" }), false, "implicit base isn't verified")
+	eq(overlay.matches(review, "/other", branch), false, "same branch, other checkout")
+	eq(overlay.same(branch, { kind = "branch", tip = "f", base = "other" }), false, "late branch changed base")
+	local data: any = {
+		review = review,
+		threads = {
+			line("c1", nil, "new", "a\nb"), line("c2", nil, "old", "c\nd"), line("c3", "abc", "new", "a\nb"),
+			line("c4", nil, "new", "wrong\nb"), line("c5", nil, "new", "a\nb"),
+		},
+		working_diff = { { path = "code.rs", hunks = { { lines = {
+			{ old = 4, text = "c" }, { old = 5, text = "d" }, { new = 4, text = "a" }, { new = 5, text = "b" },
+		} } } } },
+	}
+	data.threads[5].outdated = true
+	local source = { kind = "worktree", side = "unstaged" }
+	local both = overlay.empty()
+	overlay.add(both, data, source, {})
+	eq(both.files["code.rs"].badge, "2", "badge only counts verified lines")
+	eq(both.notes[2].side, "old", "unstaged-only old side is HEAD")
+	local mixed = overlay.empty()
+	overlay.add(mixed, data, source, { ["code.rs"] = true })
+	eq(#mixed.notes, 1, "mixed staged and unstaged ignores old lines and stale quotes")
+	eq(mixed.notes[1].id, "rv_1:c1", "new side still points at disk")
+	eq(mixed.notes[1].to, 5, "anchor on last line")
+	eq(mixed.notes[1].text, string.rep("a", 2044) .. "…", "clip on utf8 boundary")
+	local commit = { kind = "commit", commit = "abc" }
+	local exact = overlay.empty()
+	overlay.add(exact, data, commit, {})
+	review.id = "rv_2"
+	overlay.add(exact, data, commit, {})
+	eq(#exact.notes, 2, "commit excludes unscoped lines")
+	eq(exact.notes[2].id, "rv_2:c3", "short thread ids are local to a review")
+	local many = overlay.empty()
+	data.threads = { data.threads[3] }
+	for i = 1, 513 do
+		data.threads[1].anchor.path = tostring(i)
+		data.threads[1].id = "c" .. tostring(i)
+		overlay.add(many, data, commit, {})
+		if i == 256 then
+			eq(many.overflow, false, "exact cap fits")
+		elseif i == 257 then
+			eq(many.overflow, true, "thread beyond cap needs visible hint")
+		end
+	end
+	eq(#many.notes, 256, "atomic note cap")
+	eq(many.files["512"].badge, "1", "last file badge still shown")
+	eq(many.files["513"], nil, "do not invalidate whole replacement with too many badges")
+end
+
 if failures > 0 then
 	error(string.format("%d failure(s)", failures))
 end

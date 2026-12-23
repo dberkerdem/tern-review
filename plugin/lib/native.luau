@@ -1,0 +1,204 @@
+--!strict
+-- A native review owns one all-files replacement. Changing the open file,
+-- cursor or viewed marks never reloads the threads.
+local overlay = require("./overlay")
+local M = {}
+
+type State = {
+	pane: number, repo: string, source: GitReviewSource, generation: number,
+	timer: TimerHandle?, result: any,
+}
+local panes: { [number]: State } = {}
+
+local function current(cx: WindowCx, s: State, generation: number): boolean
+	if panes[s.pane] ~= s or s.generation ~= generation then
+		return false
+	end
+	local r = cx.git:review(s.pane)
+	return r ~= nil and s.repo == r.repo and overlay.same(s.source, r.source)
+end
+
+local function drop(cx: WindowCx, s: State)
+	panes[s.pane] = nil
+	if s.timer then
+		s.timer:cancel()
+	end
+	if s.result then
+		cx.hosts:send("local", { op = "native_wait", pane = s.pane })
+	end
+end
+
+local refresh: (cx: WindowCx, s: State) -> ()
+
+local function watch(cx: WindowCx, s: State, generation: number)
+	local result = s.result
+	if result.stamp then
+		-- No active review: `trv watch` only accepts existing rv_N ids.
+		s.timer = tern.timer(1000, function(nextCx)
+			if not nextCx or panes[s.pane] ~= s or s.generation ~= generation then
+				return
+			end
+			local ok, content = pcall(tern.fs.read, result.stamp, 128)
+			if (if ok then content else "") ~= result.version then
+				refresh(nextCx, s)
+			else
+				watch(nextCx, s, generation)
+			end
+		end)
+		return
+	end
+	cx.hosts:send("local", { op = "native_wait", pane = s.pane, reviews = result.reviews }, { timeout_ms = 75000 })
+		:next(function(answer, err, nextCx)
+			if not nextCx or panes[s.pane] ~= s or s.generation ~= generation then
+				return
+			end
+			if answer and answer.reason == "renew" then
+				watch(nextCx, s, generation)
+			elseif err or (answer and answer.reason == "changed") then
+				refresh(nextCx, s)
+			end
+		end)
+end
+
+local function read(cx: WindowCx, s: State, generation: number, blocked: { [string]: boolean }?)
+	cx.hosts:send("local", { op = "native", repo = s.repo, source = s.source, blocked = blocked }, { timeout_ms = 60000 })
+		:next(function(result, err, nextCx)
+			if not nextCx or not current(nextCx, s, generation) then
+				return
+			end
+			if err or not result or result.error then
+				tern.log.warn("tern-review: " .. tostring(err or (result and result.error)))
+				return
+			end
+			local ok, applied = pcall(function()
+				return nextCx.git:annotate(s.pane, { repo = s.repo, source = s.source, notes = result.notes, files = result.files })
+			end)
+			if not ok then
+				tern.log.warn("tern-review: " .. tostring(applied))
+			elseif applied then
+				s.result = result
+				if result.overflow then
+					nextCx:toast("info", "Only the first 256 notes and 512 file badges fit", "Open the full review for all threads")
+				end
+				watch(nextCx, s, generation)
+			end
+		end)
+end
+
+refresh = function(cx: WindowCx, s: State)
+	s.generation += 1
+	local generation = s.generation
+	if s.timer then
+		s.timer:cancel()
+	end
+	if s.result then
+		cx.git:annotate(s.pane, { repo = s.repo })
+		cx.hosts:send("local", { op = "native_wait", pane = s.pane })
+		s.result = nil
+	end
+	s.timer = tern.timer(120, function(nextCx)
+		if not nextCx or not current(nextCx, s, generation) then
+			return
+		end
+		if s.source.kind ~= "worktree" then
+			read(nextCx, s, generation, nil)
+			return
+		end
+		-- trv compares HEAD to disk; the native unstaged old side is the
+		-- index. They agree only for paths with nothing staged.
+		nextCx.git:status(s.repo):next(function(status, err, fresh)
+			if err or not status or not fresh or not current(fresh, s, generation) then
+				return
+			end
+			local blocked: { [string]: boolean } = {}
+			for _, group in { status.staged, status.conflicts } do
+				for _, file in group do
+					blocked[file.path] = true
+					if type(file.old_path) == "string" then
+						blocked[file.old_path] = true
+					end
+				end
+			end
+			read(fresh, s, generation, blocked)
+		end)
+	end)
+end
+
+local function shown(ev: { pane: number }, cx: WindowCx)
+	if not cx.git.review or not cx.git.annotate then
+		return
+	end
+	local pane = ev.pane
+	local r = cx.git:review(pane)
+	local old = panes[pane]
+	if old then
+		if r and r.repo == old.repo and overlay.same(r.source, old.source) then
+			return
+		end
+		drop(cx, old)
+	end
+	if not r then
+		return
+	end
+	-- Clear even an old branch guard with an implicit (wildcard) base.
+	if old then
+		cx.git:annotate(pane, { repo = r.repo })
+	end
+	local source = r.source
+	if source.kind == "range" or (source.kind == "worktree" and source.side == "staged")
+		or (source.kind == "branch" and not source.base) then
+		return
+	end
+	local s: State = { pane = pane, repo = r.repo, source = source, generation = 0, result = nil }
+	panes[pane] = s
+	refresh(cx, s)
+end
+
+function M.start(open: (WindowCx, string, How?, string?, boolean?) -> ())
+	-- Unknown event names raise at registration on 1.0.2.
+	if not pcall(function()
+		tern.on("review_changed", shown)
+	end) then
+		return
+	end
+	pcall(function()
+		tern.on("git_changed", function(ev: GitChangedEvent, cx: WindowCx)
+			for _, s in panes do
+				if ev.repo == s.repo then
+					refresh(cx, s)
+				end
+			end
+		end)
+	end)
+	tern.on("window_start", function(cx: WindowCx)
+		for _, pane in cx.session:panes() do
+			if pane.kind == "git" then
+				shown(pane, cx)
+			end
+		end
+	end)
+	tern.on("focus", shown)
+	tern.on("pane_closed", function(ev: PaneLifecycleEvent, cx: WindowCx)
+		local s = panes[ev.pane]
+		if s then
+			drop(cx, s)
+		end
+	end)
+	tern.on("annotation", function(ev, cx)
+		local s = panes[ev.pane]
+		if ev.act ~= "click" or not ev.path or not s or not s.result or not current(cx, s, s.generation) then
+			return false
+		end
+		local rv, thread = string.match(ev.id, "^(rv_%d+):(c%d+)$")
+		local review = rv and s.result.reviews[rv]
+		if not review then
+			return false
+		end
+		-- Native Review changes is a glimpse above the whole tab. A split
+		-- beside it would open behind the diff, hiding the selected thread.
+		open(cx, review.pointer, "tab", thread, s.source.kind == "worktree")
+		return true
+	end)
+end
+
+return M

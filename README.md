@@ -51,6 +51,15 @@ Check it works: in Tern, open a Markdown file of any git repo and press ⌥⌘R.
 
 Document review comes first; code review second.
 
+### Reading threads in Tern's Review changes
+
+On a recent Tern build, **Review changes** shows the latest message of each matching `trv` thread under its line, and a count beside the file. Click the note or move to it and press Enter to open the full thread in the plugin. Reading the native diff creates no review. Tern's own comment keys and review chip keep their usual behavior.
+
+- Commit notes match the full commit id. Branch notes require an explicit matching tip and base; Tern does not report which base it picked automatically.
+- On the unstaged diff, new lines are the files on disk. Old lines match `trv` only in files with nothing staged. For branch and unstaged notes the entire anchored text must still match those lines in the `trv` diff.
+- Unverified, outdated, file-only and review-wide threads are omitted from both notes and counts. Staged diffs and arbitrary commit ranges have no overlay. The full review remains available from **Review: open…**, including drafts, replies, rounds and other scopes.
+- Tern accepts 256 notes and 512 file counts per view. A notice tells you when there's more in the full review.
+
 ### Threads with the agent
 
 - Every reviewer comment and every agent thread has a short id (`c1`, `c2`, ...).
@@ -127,7 +136,8 @@ The plugin needs `git` on the `PATH` that Tern's daemon sees (`trv` runs it), an
 | Tern | Plugin commit that works |
 |---|---|
 | 1.0.1 | `8f6a7d4` or older |
-| Built from `main`, at `680acb330` (2026-12-21) or later | `7aa1b2f` or newer |
+| 1.0.2 (`2d7f515`) | Current plugin, including review blocks and agent controls; no native Git notes |
+| Built from `main` at `43fb73a82` | Current plugin, also with native Git notes and file-only command scopes |
 
 Tern does not compare versions: an older Tern refuses the plugin with `unknown capability "lsp"`.
 
@@ -139,7 +149,7 @@ Tern does not compare versions: an older Tern refuses the plugin with `unknown c
 | Commands and keys scoped to a review block | [#259](https://github.com/stencil-hq/tern/pull/259) | no |
 | Language server queries (`lsp`) | [#264](https://github.com/stencil-hq/tern/pull/264) | no |
 
-`plugin/tern.d.luau` is Tern's own list of the plugin API, copied from commit `051db6c5b`. It is used only to check the code; at run time Tern provides the API. To use a newer Tern feature, run that Tern's `tern plugin types plugin`, then update this section in the same commit.
+`plugin/tern.d.luau` is Tern's own list of the plugin API, generated from commit `43fb73a82`. It is used only to check the code; at run time Tern provides the API. To use a newer Tern feature, run that Tern's `tern plugin types plugin`, then update this section in the same commit.
 
 ## What ships
 

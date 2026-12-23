@@ -6,6 +6,7 @@ local trv = require("./lib/trv")
 local doc = require("./lib/doc")
 local git = require("./lib/git")
 local shared = require("./lib/shared")
+local overlay = require("./lib/overlay")
 
 -- Snapshot of the settings the window half reads (colors, open_markdown).
 trv.run({ "config", "list" }, nil, function(out, err)
@@ -23,10 +24,80 @@ end)
 doc.define()
 git.define()
 
-tern.on("message", function(ev, cx)
+-- Keep Git and JSON work off the window thread. Read each matching review
+-- once, not once per file, and send back just the bounded annotation set.
+local stamp: string? = nil
+local function native_threads(ev: HostMessage, data: any)
+	if not stamp then
+		trv.run({ "config", "path" }, nil, function(out, err)
+			if err then
+				ev:reply({ error = err.error })
+				return
+			end
+			local settings = tern.kv.get("config") or {}
+			local path = settings["store.path"]
+			if type(path) ~= "string" then
+				path = "reviews.db"
+			end
+			if not string.match(path, "^[/\\]") and not string.match(path, "^%a:[/\\]") then
+				path = out.data .. "/" .. path
+			end
+			stamp = (string.match(path, "^.*[/\\]") or "") .. "reviews.stamp"
+			native_threads(ev, data)
+		end)
+		return
+	end
+	local ok, before = pcall(tern.fs.read, stamp, 128)
+	trv.run({ "review", "list" }, nil, function(list, err)
+		if err then
+			ev:reply({ error = err.error })
+			return
+		end
+		local result = overlay.empty()
+		local index = 0
+		local function more()
+			while index < #list.reviews do
+				index += 1
+				local review = list.reviews[index]
+				if not overlay.matches(review, data.repo, data.source) then
+					continue
+				end
+				local args = { "review", "show", review.id, "--refresh" }
+				if data.source.kind == "worktree" then
+					table.insert(args, "--working-tree")
+				elseif data.source.kind == "branch" then
+					table.insert(args, "--combined")
+				end
+				trv.run(args, nil, function(out, failure)
+					if failure then
+						tern.log.warn("tern-review: " .. failure.error)
+					elseif overlay.matches(out.review, data.repo, data.source) then
+						overlay.add(result, out, data.source, data.blocked or {})
+					end
+					more()
+				end)
+				return
+			end
+			if not next(result.reviews) then
+				result.stamp = stamp
+				result.version = if ok then before else ""
+			end
+			result.notes = tern.json.array(result.notes)
+			ev:reply(result)
+		end
+		more()
+	end)
+end
+
+tern.on("message", function(ev, cx): any
 	local data = ev.data
 	local op = data and data.op
-	if op == "claim" then
+	if op == "native" then
+		native_threads(ev, data)
+		return nil
+	elseif op == "native_wait" then
+		return shared.native_wait(data.pane, data.reviews, ev)
+	elseif op == "claim" then
 		return shared.claim(data.ask, ev)
 	elseif op == "asked" then
 		shared.asked(data.ask, data.ok == true, data.agent)
@@ -43,7 +114,7 @@ tern.on("message", function(ev, cx)
 	elseif op == "notes" then
 		return shared.notes(data.pane)
 	elseif op == "select" then
-		shared.select_thread(data.pane, data.thread)
+		shared.select_thread(data.pane, data.thread, data.working)
 		return true
 	elseif op == "resolve" then
 		shared.resolve_open(data.pointer, ev)

@@ -447,6 +447,7 @@ end
 -- ---------- loading ----------
 
 local load: (s: State) -> ()
+local select: (s: State, id: string?, working: boolean?) -> ()
 
 load = function(s: State)
 	if s.loading then
@@ -547,6 +548,9 @@ load = function(s: State)
 			s.rows = {}
 			s.again = true
 		end
+		if was_first and s.sel then
+			select(s, s.sel, req_scope == "working")
+		end
 		s.cx:render()
 		if s.again then
 			s.again = false
@@ -639,13 +643,18 @@ local function write(s: State, args: { string }, stdin: string?, done: ((any) ->
 	end)
 end
 
-local function select(s: State, id: string?)
+select = function(s: State, id: string?, working: boolean?)
 	s.sel = id
 	local t = find(s, id)
 	if t and t.unread > 0 and s.rv and not read_only(s) then
 		trv.run({ "thread", "seen", s.rv, t.id }, nil, function() end)
 	end
 	if t then
+		if working ~= nil then
+			s.open[t.id] = true
+			s.filter = "all"
+			s.since = false
+		end
 		local path = t.anchor.path
 		local switched = false
 		if t.anchor.sha and s.data then
@@ -662,9 +671,9 @@ local function select(s: State, id: string?)
 				end
 			end
 		elseif t.anchor.kind ~= "review" and s.data then
-			local working = file_index(s.data.working_files, path)
+			local use_working = if working ~= nil then working else file_index(s.data.working_files, path)
 				and (s.scope == "working" or not file_index(s.data.combined_files, path))
-			local target: Scope = if working then "working" else "combined"
+			local target: Scope = if use_working then "working" else "combined"
 			if target ~= s.scope then
 				if path then
 					request_file(s, path, t.id)
@@ -2418,7 +2427,7 @@ function M.define()
 				pointer = args[1] or "",
 				rv = nil,
 				data = nil,
-				scope = scope,
+				scope = if not sv and args[3] == "working" then "working" else scope,
 				side_tab = if sv and sv.side_tab == "threads" then "threads" else "files",
 				sidebar_override = if sv and type(sv.sidebar_override) == "boolean"
 					then sv.sidebar_override
@@ -2441,7 +2450,7 @@ function M.define()
 				rows = {},
 				cursor = 0,
 				anchor = nil,
-				sel = nil,
+				sel = if not sv then args[2] else nil,
 				open = {},
 				open_dirs = {},
 				file_folded = {},
@@ -2476,8 +2485,8 @@ function M.define()
 				notes = function(_st)
 					return {}
 				end,
-				select = function(st: State, thread: string)
-					select(st, thread)
+				select = function(st: State, thread: string, working: boolean?)
+					select(st, thread, working)
 					st.cx:render()
 				end,
 				selection = apply_selection,
