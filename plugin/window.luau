@@ -432,7 +432,17 @@ local function review_this_file(cx: WindowCx, with_comment: boolean)
 	end
 end
 
-tern.command({
+-- 1.0.2 accepts only plugin block kinds. Try native scope first; a failed
+-- registration has not installed the command or its keys.
+local function file_command(def: CommandDef)
+	def.block = "file"
+	if not pcall(tern.command, def) then
+		def.block = nil
+		tern.command(def)
+	end
+end
+
+file_command({
 	id = "comment",
 	title = "Review: comment",
 	icon = "message",
@@ -442,7 +452,7 @@ tern.command({
 	end,
 })
 
-tern.command({
+file_command({
 	id = "this-file",
 	title = "Review: this file",
 	icon = "doc-review",
