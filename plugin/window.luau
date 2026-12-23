@@ -212,10 +212,20 @@ local function deliver(cx: WindowCx, ask_id: string, answer: any)
 		end
 		target = best and best.pane
 	end
-	local queued = target ~= nil and busy_agent(cx, target) ~= nil
+	local queued = false
 	local ok, err = pcall(function()
 		if target then
-			cx.agents:ask(target, prompt)
+			local status = cx.agents:try_ask(target, prompt).status
+			if status == "exited" then
+				error("The agent has exited", 0)
+			elseif status == "busy" then
+				-- Only coalesce a prompt already queued for this review.
+				local pending = rounds[answer.review]
+				if not pending or pending.pane ~= target or not pending.queued then
+					error("The agent already has a pending prompt", 0)
+				end
+			end
+			queued = status == "queued" or status == "busy"
 		else
 			local cmd = pinned or config()["agent.default_command"]
 			if cmd == "" or cmd == tern.json.null then
@@ -224,10 +234,6 @@ local function deliver(cx: WindowCx, ask_id: string, answer: any)
 			target = cx.agents:start({ prompt = prompt, cwd = root, command = cmd })
 		end
 	end)
-	-- A second ask while one is pending is fine: every ask says the same.
-	if not ok and string.find(tostring(err), "pending prompt", 1, true) then
-		ok = true
-	end
 	if ok and target then
 		tern.kv.set("agent:" .. answer.review, target)
 		rounds[answer.review] = { pane = target, queued = queued, stopping = false }
@@ -653,35 +659,6 @@ for _, def in SHARED_CMDS do
 	block_cmd(DOC_KIND, "doc-" .. def.id, def.title, def.keys, def.cmd, def.icon)
 end
 
-local function omp_composer(node: TspNode?): string?
-	if not node then
-		return nil
-	end
-	local role = node.p and node.p.role
-	if type(role) == "string" and string.sub(role, 1, 10) == "omp.editor" then
-		return node.id
-	end
-	for _, child in node.c or ({} :: { TspNode }) do
-		local id = omp_composer(child)
-		if id then
-			return id
-		end
-	end
-	return nil
-end
-
--- omp stops on its composer's "interrupt". Ctrl-C only clears what the user
--- typed there, and a quick second one quits omp.
-local function interrupt(cx: WindowCx, a: AgentBlock)
-	local tree = cx.session:surface(a.pane, { root = "dock", nodes = 2000 }) :: SurfaceTree?
-	local composer = omp_composer(tree and tree.main)
-	if tree and composer then
-		cx.session:event(a.pane, { ev = "action", sf = tree.surface.id, id = composer, act = "interrupt" })
-	elseif not string.find(a.command or "", "%f[%w]omp%f[%W]") then
-		cx.agents:interrupt(a.pane)
-	end
-end
-
 local STOP_TRIES = 6
 local STOP_EVERY_MS = 1500
 
@@ -699,7 +676,7 @@ local function keep_stopping(cx: WindowCx, rv: string, r: Round, tries: number)
 		send(cx, { op = "round", rv = rv, what = "working" })
 		cx:toast("error", "The agent did not stop", "Stop it in pane " .. tostring(r.pane))
 	else
-		interrupt(cx, a)
+		cx.agents:interrupt(a.pane)
 		tern.timer(STOP_EVERY_MS, function(cx2)
 			if cx2 then
 				keep_stopping(cx2, rv, r, tries - 1)
