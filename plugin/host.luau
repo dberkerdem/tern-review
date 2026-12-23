@@ -48,9 +48,12 @@ local function native_threads(ev: HostMessage, data: any)
 		return
 	end
 	local ok, before = pcall(tern.fs.read, stamp, 128)
+	local function failed(message: string)
+		ev:reply({ error = message, stamp = stamp, version = if ok then before else "" })
+	end
 	trv.run({ "review", "list" }, nil, function(list, err)
-		if err then
-			ev:reply({ error = err.error })
+		if err or not list then
+			failed(if err then err.error else "Invalid review list")
 			return
 		end
 		local result = overlay.empty()
@@ -69,10 +72,11 @@ local function native_threads(ev: HostMessage, data: any)
 					table.insert(args, "--combined")
 				end
 				trv.run(args, nil, function(out, failure)
-					if failure then
-						tern.log.warn("tern-review: " .. failure.error)
+					if failure or not out then
+						failed(if failure then failure.error else "Invalid review")
+						return
 					elseif overlay.matches(out.review, data.repo, data.source) then
-						overlay.add(result, out, data.source, data.blocked or {})
+						overlay.add(result, out, data.source, data.blocked or {}, data.tip)
 					end
 					more()
 				end)

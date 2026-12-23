@@ -12,10 +12,32 @@ function M.matches(review: any, repo: string, source: any): boolean
 		return false
 	end
 	if source.kind == "branch" then
-		-- An omitted base is a wildcard in Tern, not necessarily trv's default.
-		return type(source.base) == "string" and source.base == review.base and source.tip == review.head
+		return source.tip == review.head and (source.base == nil or source.base == review.base)
 	end
 	return source.kind == "commit" or (source.kind == "worktree" and source.side == "unstaged")
+end
+
+-- Branch names in a GitReview do not pin commits. Refuse ambiguous local
+-- and remote names rather than guessing which target the diff resolved.
+function M.refs(branches: { any }, source: any): (string?, string?)
+	local tip, base = nil, nil
+	for _, branch in branches do
+		if branch.name == source.tip then
+			if tip then
+				return nil, nil
+			end
+			tip = branch.target
+		elseif source.base and branch.name == source.base then
+			if base then
+				return nil, nil
+			end
+			base = branch.target
+		end
+	end
+	if source.base and not base then
+		return nil, nil
+	end
+	return tip, base
 end
 
 -- trv stores combined and working lines with the same nil sha. Only place
@@ -61,15 +83,23 @@ function M.empty(): any
 	return { notes = {}, files = {}, paths = 0, overflow = false, reviews = {} }
 end
 
-function M.add(result: any, data: any, source: any, blocked: { [string]: boolean })
+function M.add(result: any, data: any, source: any, blocked: { [string]: boolean }, tip: string?)
 	local rv = data.review.id
+	result.reviews[rv] = { pointer = data.review.pointer, cursor = data.cursor }
+	if source.kind == "branch" then
+		-- `show --refresh` lists merge-base..head oldest first. Never use
+		-- lines from a different tip, even if the branch name still matches.
+		local last = data.commits[#data.commits]
+		if not last or last.sha ~= tip then
+			return
+		end
+	end
 	local files: { [string]: any } = {}
 	if source.kind ~= "commit" then
 		for _, f in (data.working_diff or data.combined_diff or {}) do
 			files[f.path] = f
 		end
 	end
-	result.reviews[rv] = { pointer = data.review.pointer, cursor = data.cursor }
 	for _, thread in data.threads do
 		local a = thread.anchor
 		if thread.outdated or a.kind ~= "lines" then
@@ -79,7 +109,8 @@ function M.add(result: any, data: any, source: any, blocked: { [string]: boolean
 			if a.sha ~= source.commit then
 				continue
 			end
-		elseif type(a.sha) == "string" or (a.side == "old" and blocked[a.path]) or not verified(files[a.path], a) then
+		elseif type(a.sha) == "string" or (a.side == "old" and (blocked[a.path]
+			or (source.kind == "branch" and not source.base))) or not verified(files[a.path], a) then
 			continue
 		end
 		local file = result.files[a.path]

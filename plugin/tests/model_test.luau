@@ -618,7 +618,16 @@ do
 	local review = { id = "rv_1", root = "/repo", kind = "git", state = "active", head = "f", base = "main" }
 	local branch = { kind = "branch", tip = "f", base = "main" }
 	eq(overlay.matches(review, "/repo", branch), true, "explicit base matches")
-	eq(overlay.matches(review, "/repo", { kind = "branch", tip = "f" }), false, "implicit base isn't verified")
+	local implicit = { kind = "branch", tip = "f" }
+	eq(overlay.matches(review, "/repo", implicit), true, "a named tip suffices on the new side")
+	eq(overlay.matches(review, "/repo", { kind = "branch", tip = "other" }), false, "not this branch")
+	eq(overlay.matches(review, "/repo", { kind = "branch", tip = "f", base = "other" }), false, "other explicit base")
+	local refs = { { name = "f", target = "tip" }, { name = "main", target = "base" } }
+	local tip, base = overlay.refs(refs, branch)
+	eq(tip, "tip", "resolve named branch")
+	eq(base, "base", "resolve explicit base")
+	eq(overlay.refs({ refs[1] }, branch), nil, "missing explicit base")
+	eq(overlay.refs({ refs[1], refs[1] }, implicit), nil, "ambiguous tip")
 	eq(overlay.matches(review, "/other", branch), false, "same branch, other checkout")
 	eq(overlay.same(branch, { kind = "branch", tip = "f", base = "other" }), false, "late branch changed base")
 	local data: any = {
@@ -643,6 +652,17 @@ do
 	eq(mixed.notes[1].id, "rv_1:c1", "new side still points at disk")
 	eq(mixed.notes[1].to, 5, "anchor on last line")
 	eq(mixed.notes[1].text, string.rep("a", 2044) .. "…", "clip on utf8 boundary")
+	data.commits = { { sha = "earlier" }, { sha = "tip" } }
+	data.combined_diff, data.working_diff = data.working_diff, nil
+	local auto, explicit, moved = overlay.empty(), overlay.empty(), overlay.empty()
+	overlay.add(auto, data, implicit, {}, "tip")
+	overlay.add(explicit, data, branch, {}, "tip")
+	overlay.add(moved, data, implicit, {}, "moved")
+	eq(#auto.notes, 1, "automatic base excludes old lines and stale new quotes")
+	eq(auto.notes[1].side, "new", "new lines belong to the tip")
+	eq(explicit.files["code.rs"].badge, "2", "matching explicit base admits both sides")
+	eq(#moved.notes, 0, "moved tip invalidates even matching text")
+	eq(moved.files["code.rs"], nil, "no badge for unverified commit")
 	local commit = { kind = "commit", commit = "abc" }
 	local exact = overlay.empty()
 	overlay.add(exact, data, commit, {})

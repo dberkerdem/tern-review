@@ -55,7 +55,7 @@ Document review comes first; code review second.
 
 On a recent Tern build, **Review changes** shows the latest message of each matching `trv` thread under its line, and a count beside the file. Click the note or move to it and press Enter to open the full thread in the plugin. Reading the native diff creates no review. Tern's own comment keys and review chip keep their usual behavior.
 
-- Commit notes match the full commit id. Branch notes require an explicit matching tip and base; Tern does not report which base it picked automatically.
+- Commit notes match the full commit id. Branch notes match the branch name and tip commit. With an automatic base only new-side lines can be verified; old-side lines require the same explicit base.
 - On the unstaged diff, new lines are the files on disk. Old lines match `trv` only in files with nothing staged. For branch and unstaged notes the entire anchored text must still match those lines in the `trv` diff.
 - Unverified, outdated, file-only and review-wide threads are omitted from both notes and counts. Staged diffs and arbitrary commit ranges have no overlay. The full review remains available from **Review: open…**, including drafts, replies, rounds and other scopes.
 - Tern accepts 256 notes and 512 file counts per view. A notice tells you when there's more in the full review.
