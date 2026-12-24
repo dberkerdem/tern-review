@@ -141,6 +141,11 @@
   padding: 4px 2px;
 }
 
+/* Give Tern's note badges room when an agent opens beside the document. */
+[data-surface="plugin.tern-review.review-doc"] [data-role="trv-annotated"] {
+  margin-right: min(12em, 30%);
+}
+
 [data-surface^="plugin.tern-review."] .sf-menu-trigger {
   display: inline-flex;
   flex-direction: row;

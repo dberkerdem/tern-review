@@ -53,7 +53,7 @@ Document review comes first; code review second.
 
 ### Reading threads in Tern's Review changes
 
-On a recent Tern build, **Review changes** shows the latest message of each matching `trv` thread under its line, and a count beside the file. Click the note or move to it and press Enter to open the full thread in the plugin. Reading the native diff creates no review. Tern's own comment keys and review chip keep their usual behavior.
+In Tern 1.0.3 and later, **Review changes** shows the latest message of each matching `trv` thread under its line, and a count beside the file. Click the note or move to it and press Enter to open the full thread in the plugin. Reading the native diff creates no review. Tern's own comment keys and review chip keep their usual behavior.
 
 - Commit notes match the full commit id. Branch notes match the branch name and tip commit. With an automatic base only new-side lines can be verified; old-side lines require the same explicit base.
 - On the unstaged diff, new lines are the files on disk. Old lines match `trv` only in files with nothing staged. For branch and unstaged notes the entire anchored text must still match those lines in the `trv` diff.
@@ -97,7 +97,7 @@ On a recent Tern build, **Review changes** shows the latest message of each matc
 - Start a code review from the palette (⌘K, "Review: start code review"): it compares the focused pane's branch with the default base, asks for a base when there is none, and reuses an open review of that branch.
 - Questions go to the agent working in the repo by default. To pin a command for this review, choose **Pin agent…** in **Diff Options** or **View**, use **Review: pin agent...** in the palette, or run `trv review pin rv_42 --command my-agent`. The dock shows the pinned agent. Submit an empty command to clear the pin.
 - After you send a round, the review follows the agent that got it: "waiting for the agent", "agent needs your input", then how it ended, such as "agent finished: 3 of 4 threads answered". Press `⇧S` to stop that agent.
-- Annotate any Markdown file right after opening it in Tern: select text (or not) and press **⌃⌥⌘C**. The first comment creates the review; just reading writes nothing.
+- Annotate a local Markdown file right after opening it in Tern: select text (or not) and press **⌃⌥⌘C**. The first comment creates the review; just reading writes nothing. The two file shortcuts only apply in file blocks. Remote files stay in Tern's editor.
 - **⌥⌘R** ("Review this file") opens the inline review beside the file, creating it if needed.
 - Want every Markdown file to open in the review view? `trv config set review.open_markdown true` (off by default). Press `o` there to get Tern's editor.
 
@@ -136,10 +136,11 @@ The plugin needs `git` on the `PATH` that Tern's daemon sees (`trv` runs it), an
 | Tern | Plugin commit that works |
 |---|---|
 | 1.0.1 | `8f6a7d4` or older |
-| 1.0.2 (`2d7f515`) | Current plugin, including review blocks and agent controls; no native Git notes |
-| Built from `main` at `43fb73a82` | Current plugin, also with native Git notes and file-only command scopes |
+| 1.0.2 (`2d7f515`) | `d137796` for review blocks and agent controls; no native Git notes |
+| 1.0.3 (`8055aad39`) | Current plugin, including native Git notes and file-only shortcuts |
+| Built from `main` at `47310ef88` | Same as 1.0.3 |
 
-Tern does not compare versions: an older Tern refuses the plugin with `unknown capability "lsp"`.
+The current plugin needs **Tern 1.0.3 or later**. Tern checks capabilities and event names, not version numbers.
 
 | The plugin uses | Since | In Tern 1.0.1 |
 |---|---|---|
@@ -148,8 +149,11 @@ Tern does not compare versions: an older Tern refuses the plugin with `unknown c
 | Clickable diff lines | [#249](https://github.com/stencil-hq/tern/pull/249) | no |
 | Commands and keys scoped to a review block | [#259](https://github.com/stencil-hq/tern/pull/259) | no |
 | Language server queries (`lsp`) | [#264](https://github.com/stencil-hq/tern/pull/264) | no |
+| Commands scoped to a file block | [#330](https://github.com/stencil-hq/tern/pull/330) | no |
+| Native Git review notes and badges | [#335](https://github.com/stencil-hq/tern/pull/335), [#355](https://github.com/stencil-hq/tern/pull/355) | no |
+| Review and repository changes | [#357](https://github.com/stencil-hq/tern/pull/357), [#358](https://github.com/stencil-hq/tern/pull/358) | no |
 
-`plugin/tern.d.luau` is Tern's own list of the plugin API, generated from commit `43fb73a82`. It is used only to check the code; at run time Tern provides the API. To use a newer Tern feature, run that Tern's `tern plugin types plugin`, then update this section in the same commit.
+`plugin/tern.d.luau` is Tern's own list of the plugin API. Tern 1.0.3 and `47310ef88` generate the same file. It is used only to check the code; at run time Tern provides the API. To use a newer Tern feature, run that Tern's `tern plugin types plugin`, then update this section in the same commit.
 
 ## What ships
 
