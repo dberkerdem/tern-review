@@ -1,0 +1,14 @@
+# A file-block shortcut opens the first draft without creating a review.
+size 1400 860
+ready
+# `wait` advances virtual time. Let trv's real lookup finish between frames.
+run "sleep 3"
+file fixture git
+key Control+Alt+Meta+c
+wait 500
+finished
+wait 750
+expect-node ".sf-editor.focused"
+plugins expect "Press C to comment"
+plugins expect "New comment"
+shot comment

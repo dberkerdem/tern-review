@@ -73,31 +73,26 @@ end
 
 native.start(open_pointer)
 
-local function is_local(cx: WindowCx, host: string): boolean
-	local ok, hosts = pcall(function()
-		return cx.hosts:list()
-	end)
-	if not ok then
-		return true
-	end
-	for _, h in hosts :: { any } do
-		if h.id == "local" or h["local"] == true then
-			return h.name == host or host == "local" or host == ""
+-- Open requests name the host; file reads return its numeric slot.
+local function is_local(cx: WindowCx, host: (string | number)?): boolean
+	for _, h in cx.hosts:list() do
+		if h.kind == "local" then
+			return h.name == host or h.id == host
 		end
 	end
-	return true
+	return false
 end
 
 tern.route.open(function(req, cx)
-	if not is_local(cx, req.host) then
-		return nil
-	end
 	if string.sub(req.path, -7) == ".review" then
+		if not is_local(cx, req.host) then
+			return nil
+		end
 		open_pointer(cx, req.path, if req.how == "default" then nil else req.how)
 		return { handled = true }
 	end
-	local cfg = config()
-	if cfg["review.open_markdown"] == true and string.lower(string.sub(req.path, -3)) == ".md" and req.origin ~= "carly" then
+	if req.origin ~= "carly" and string.lower(string.sub(req.path, -3)) == ".md"
+		and config()["review.open_markdown"] == true and is_local(cx, req.host) then
 		local path = req.path
 		send(cx, { op = "find_review", path = path }):next(function(answer, err, cx2)
 			if not cx2 then
@@ -371,6 +366,9 @@ local function file_target(cx: WindowCx): (string?, number?, number?, string?)
 	if type(r) ~= "table" or r.kind ~= "file" or not r.path then
 		return nil, nil, nil, "Focus a file block first"
 	end
+	if not is_local(cx, r.host) then
+		return nil, nil, nil, "Review a local file instead"
+	end
 	if r.dirty then
 		return nil, nil, nil, "Save the file first: comments anchor to the text on disk"
 	end
@@ -439,18 +437,9 @@ local function review_this_file(cx: WindowCx, with_comment: boolean)
 	end
 end
 
--- 1.0.2 accepts only plugin block kinds. Try native scope first; a failed
--- registration has not installed the command or its keys.
-local function file_command(def: CommandDef)
-	def.block = "file"
-	if not pcall(tern.command, def) then
-		def.block = nil
-		tern.command(def)
-	end
-end
-
-file_command({
+tern.command({
 	id = "comment",
+	block = "file",
 	title = "Review: comment",
 	icon = "message",
 	keys = { "ctrl+alt+cmd+c" },
@@ -459,8 +448,9 @@ file_command({
 	end,
 })
 
-file_command({
+tern.command({
 	id = "this-file",
+	block = "file",
 	title = "Review: this file",
 	icon = "doc-review",
 	keys = { "alt+cmd+r" },

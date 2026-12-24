@@ -225,20 +225,13 @@ local function shown(ev: { pane: number }, cx: WindowCx)
 end
 
 function M.start(open: (WindowCx, string, How?, string?, boolean?) -> ())
-	-- Unknown event names raise at registration on 1.0.2.
-	if not pcall(function()
-		tern.on("review_changed", shown)
-	end) then
-		return
-	end
-	pcall(function()
-		tern.on("git_changed", function(ev: GitChangedEvent, cx: WindowCx)
-			for _, s in panes do
-				if ev.repo == s.repo then
-					refresh(cx, s, true)
-				end
+	tern.on("review_changed", shown)
+	tern.on("git_changed", function(ev: GitChangedEvent, cx: WindowCx)
+		for _, s in panes do
+			if ev.repo == s.repo then
+				refresh(cx, s, true)
 			end
-		end)
+		end
 	end)
 	tern.on("window_start", function(cx: WindowCx)
 		for _, pane in cx.session:panes() do

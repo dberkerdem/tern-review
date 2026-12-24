@@ -988,8 +988,12 @@ local function view(s: State, _cx: BlockCx): BlockView
 			table.insert(kids, new_composer(c))
 		end
 		for _, b in d.blocks do
-			table.insert(kids, ui_kit.keyed(ui.md(b.text, { run = false, cwd = r.root }), b.id, { max = { w = "82ch" } }))
-			for _, t in (by_block[d.path .. "\0" .. b.id] or {}) :: { model.Thread } do
+			local anchored = by_block[d.path .. "\0" .. b.id]
+			table.insert(kids, ui_kit.keyed(ui.md(b.text, { run = false, cwd = r.root }), b.id, {
+				max = { w = "82ch" },
+				role = if anchored then "trv-annotated" else nil,
+			}))
+			for _, t in (anchored or {}) :: { model.Thread } do
 				table.insert(kids, ui_kit.thread_card(t, {
 					selected = s.sel == t.id,
 					collapsed = collapsed(s, t),

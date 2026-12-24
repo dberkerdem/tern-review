@@ -183,7 +183,7 @@ Facts from Tern this relies on:
 
 ### Native review notes
 
-On Tern builds with `review_changed`, the window reads `cx.git:review` when a local review opens or changes. It also checks existing panes at startup. A file or viewed-mark change keeps the current all-files set. A source change discards it; `git_changed` invalidates only panes for `ev.repo`. The host refreshes matching active reviews asynchronously through `trv`, and sends the window bounded summaries, not the diffs. A generation check and fresh comparison of repo and source precede one `cx.git:annotate` replacement. Closing the pane releases the subscription. A Git `annotation` click (including Enter) supplies a path and a review-qualified thread id; a surface click still selects a document thread.
+On `review_changed`, the window reads `cx.git:review` when a local review opens or changes. It also checks existing panes at startup. A file or viewed-mark change keeps the current all-files set. A source change discards it; `git_changed` invalidates only panes for `ev.repo`. The host refreshes matching active reviews asynchronously through `trv`, and sends the window bounded summaries, not the diffs. A generation check and fresh comparison of repo and source precede one `cx.git:annotate` replacement. Closing the pane releases the subscription. A Git `annotation` click (including Enter) supplies a path and a review-qualified thread id; a surface click still selects a document thread.
 
 Commit threads carry a SHA. Branch and working-tree threads share a null SHA, so compare every line of the stored quote to the corresponding side of the requested `trv` diff. The branch tip must agree with the last refreshed commit and remain stable across the read. The new side belongs to that tip; the old side also requires a matching explicit base. The native unstaged new side is the worktree; its old side is the index, so exclude old-side anchors for staged paths, rename sources and conflicts. Unverified anchors do not contribute to notes or counts. Tern accepts 256 notes and 512 file badges per replacement; on overflow the window points to the full review.
 
@@ -810,7 +810,7 @@ The goal is the full product, MUST and SHOULD; no throwaway spike. The CLI comes
 | 6 | Is word-level selection inside a diff line needed? | No. Code anchors are line ranges (`--lines`); `c` uses the lines covered by a mouse or keyboard selection, or the cursor line. |
 | 7 | Can end-to-end runs use a separate Tern state and `DATA` (`TERN_CONFIG_DIR=<tmp>`)? | Yes. `plugin/tests/e2e-setup.sh` and `e2e-run.sh` run all scenarios in their own daemon and window. |
 | 8 | Are file-block `selection` offsets into the raw file or Tern's buffer, for CRLF and BOM files? | Raw file. The plugin converts them to normalized offsets (drops the BOM, counts `\r\n` as one byte) before `--range`. |
-| 9 | Can a package mix host-view blocks and a UI bundle? | Yes on Tern main after #403. Both of ours are host views (section 2.1). |
+| 9 | Can a package mix host-view blocks and a UI bundle? | Yes since Tern 1.0.3 (#403). Both of ours are host views (section 2.1). |
 | 10 | Is ⌥⌘C free for "Review: comment"? | No. Tern's preset binds it to "copy path", and the preset wins. The command uses ⌃⌥⌘C. |
 
 ## 12. Requirements coverage
@@ -875,7 +875,7 @@ Tern already watches the repositories its git views show, so `trv watch` does th
 
 | Today `trv watch` reports | Replaced by | Needs from Tern |
 |---|---|---|
-| Commits, checkouts, moved refs | `git_changed`, then `trv review show RV --refresh` | Available on main only for repos Tern follows for a Git view |
+| Commits, checkouts, moved refs | `git_changed`, then `trv review show RV --refresh` | Available since 1.0.3, only for repos Tern follows for a Git view |
 | Edits to a reviewed document | Tern's `file_changed` event, then `trv review refresh RV` | `file_changed` (does not exist yet) |
 | Agent replies and other writes to `reviews.db` | The plugin reads `reviews.stamp` once a second while a review is shown. Its content changes on every write and never on a read | Nothing |
 

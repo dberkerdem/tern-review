@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 tern plugin types . >/dev/null
-# Tern's definitions load only under the old type solver.
+# The plugin still needs the old solver, even with Tern 1.0.3's typed awaitables.
 luau-lsp analyze --platform=standard --flag LuauSolverV2=false \
   --definitions=@tern=tern.d.luau --ignore='tests/**' \
   host.luau window.luau lib/*.luau
