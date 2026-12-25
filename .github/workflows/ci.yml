@@ -11,6 +11,7 @@ concurrency:
 
 jobs:
   cli:
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -31,6 +32,7 @@ jobs:
       - run: cargo llvm-cov --workspace --summary-only
 
   plugin:
+    timeout-minutes: 10
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4

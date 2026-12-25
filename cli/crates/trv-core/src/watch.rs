@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
-use notify::{RecursiveMode, Watcher};
+use notify::{EventKindMask, RecursiveMode, Watcher};
 use trv_contract::*;
 
 use crate::model::*;
@@ -66,12 +66,15 @@ impl<W: Write> Out<'_, W> {
 pub fn run<R: BufRead + Send + 'static, W: Write>(ctx: &mut Ctx, input: R, output: &mut W) -> Result<()> {
     let (tx, rx) = channel::<Msg>();
     let fs_tx = tx.clone();
-    let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+    let handler = move |res: notify::Result<notify::Event>| {
         if let Ok(ev) = res {
             let _ = fs_tx.send(Msg::Fs(ev.paths));
         }
-    })
-    .map_err(|e| TrvError::internal(format!("cannot watch files: {e}")))?;
+    };
+    // On Linux, watching opens would let refresh's own reads trigger another refresh.
+    let config = notify::Config::default().with_event_kinds(EventKindMask::CORE | EventKindMask::ACCESS_CLOSE);
+    let mut watcher = notify::RecommendedWatcher::new(handler, config)
+        .map_err(|e| TrvError::internal(format!("cannot watch files: {e}")))?;
     spawn_reader(input, tx);
 
     let stamp = key(ctx.store.stamp_path());
