@@ -196,9 +196,6 @@ refresh = function(cx: WindowCx, s: State, gitChanged: boolean?)
 end
 
 local function shown(ev: { pane: number }, cx: WindowCx)
-	if not cx.git.review or not cx.git.annotate then
-		return
-	end
 	local pane = ev.pane
 	local r = cx.git:review(pane)
 	local old = panes[pane]

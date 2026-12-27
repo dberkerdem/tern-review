@@ -347,13 +347,16 @@ local function begin_round(rv: string, thread: string?)
 end
 
 -- What the agent working on `rv` does: "waiting_input", "working",
--- "stopping", or how its turn ended.
-function M.round_event(rv: string, what: string)
+-- "stopping", "not_delivered", or how its turn ended.
+function M.round_event(rv: string, what: string, detail: string?)
 	local r = rounds[rv]
 	if not r then
 		return
 	end
-	if what == "waiting_input" then
+	if what == "not_delivered" then
+		rounds[rv] = nil
+		show_round(rv, "error", model.delivery_message(detail), "failed")
+	elseif what == "waiting_input" then
 		show_round(rv, "blocked", "agent needs your input", "blocked")
 	elseif what == "working" then
 		show_round(rv, "working", "waiting for the agent", "asked")

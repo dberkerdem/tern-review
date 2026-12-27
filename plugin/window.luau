@@ -136,8 +136,10 @@ end
 -- The agent pane each review's open round went to. Only these panes' events
 -- count; any other agent is not ours. `queued`: the agent was busy with
 -- something else, so its current turn may not be the round's.
-type Round = { pane: number, queued: boolean, stopping: boolean }
+type Round = model.LiveRound
 local rounds: { [string]: Round } = {}
+local round_seq = 0
+local failed_error: { [number]: string } = {}
 
 -- The agent in `pane` while it works or waits for the user.
 local function busy_agent(cx: WindowCx, pane: number): AgentBlock?
@@ -176,6 +178,18 @@ tern.on("agent_state", function(ev, cx)
 		end_rounds(cx, ev.pane, "done")
 	end
 	if ev.new ~= "waiting_input" and ev.new ~= "working" then
+		return
+	end
+	local notice = model.agent_round_notice(rounds, failed_error, ev, cx.agents:list())
+	if notice.kind == "not_delivered" and notice.rv then
+		rounds[notice.rv] = nil
+		if notice.detail then
+			failed_error[ev.pane] = notice.detail
+		end
+		send(cx, { op = "round", rv = notice.rv, what = "not_delivered", detail = notice.detail })
+		return
+	end
+	if notice.kind ~= "event" then
 		return
 	end
 	for rv, r in rounds do
@@ -238,7 +252,9 @@ local function deliver(cx: WindowCx, ask_id: string, answer: any)
 	end)
 	if ok and target then
 		tern.kv.set("agent:" .. answer.review, target)
-		rounds[answer.review] = { pane = target, queued = queued, stopping = false }
+		round_seq += 1
+		failed_error[target] = nil
+		rounds[answer.review] = { pane = target, queued = queued, stopping = false, seq = round_seq }
 	end
 	send(cx, { op = "asked", ask = ask_id, ok = ok, agent = if target then "pane " .. tostring(target) else nil })
 	if not ok then
