@@ -36,6 +36,7 @@ type Compose = {
 	to: number?,
 	text: string,
 	severity: string?,
+	quote: string?,
 }
 
 export type State = {
@@ -79,6 +80,7 @@ export type State = {
 	loading: boolean,
 	again: boolean,
 	first: boolean,
+	pending_scroll: boolean?,
 	waiting_agent: boolean,
 	scroll: string?,
 	pending_goto: string?,
@@ -446,6 +448,52 @@ end
 
 -- ---------- loading ----------
 
+local function apply_comment(s: State, anchor: any): string?
+	local rv = s.rv or ""
+	if read_only(s) then
+		return "Review " .. rv .. " is closed; reopen it first."
+	end
+	if s.compose then
+		return "An unsaved draft is open in " .. rv .. "; save or cancel it first."
+	end
+	local scope = anchor.scope
+	if scope ~= "combined" and scope ~= "working" and scope ~= "commits" then
+		return "Cannot open the comment."
+	end
+	s.scope = scope
+	if scope == "commits" then
+		local found: number? = nil
+		for i, c in (s.data and s.data.commits or {}) do
+			if c.sha == anchor.sha then
+				found = i
+				break
+			end
+		end
+		if not found then
+			return "This diff changed; refresh it and pick the line again."
+		end
+		s.commit = found
+	end
+	local path = anchor.path :: string
+	s.active_file = path
+	s.file_folded[path] = false
+	s.pending_goto = path
+	s.pending_thread = nil
+	s.pending_line = { path = path, line = anchor.to, old = anchor.side == "old" }
+	s.pending_scroll = true
+	s.compose = {
+		kind = "new",
+		path = path,
+		side = anchor.side,
+		from = anchor.from,
+		to = anchor.to,
+		quote = anchor.quote,
+		text = "",
+		severity = "question",
+	}
+	return nil
+end
+
 local load: (s: State) -> ()
 local select: (s: State, id: string?, working: boolean?) -> ()
 
@@ -512,6 +560,15 @@ load = function(s: State)
 		s.data = out
 		s.rv = out.review.id
 		shared.watch(s.cx.pane, out.review.id, out.cursor)
+		local pending_comment = shared.take_comment(out.review.id)
+		if pending_comment then
+			local problem = apply_comment(s, pending_comment)
+			if problem then
+				s.cx:toast("info", problem)
+			else
+				s.again = true
+			end
+		end
 		if #out.commits == 0 then
 			s.commit = 1
 		elseif s.commit < 1 or s.commit > #out.commits then
@@ -543,6 +600,10 @@ load = function(s: State)
 		if diff_ready(s) then
 			build_rows(s)
 			finish_navigation(s)
+			if s.pending_scroll then
+				s.pending_scroll = nil
+				s.scroll = "slot-pending"
+			end
 		else
 			s.diff = nil
 			s.rows = {}
@@ -1570,10 +1631,15 @@ local function build_view(s: State): (any, string?, string?)
 	local function make_new_composer(parent_id: string, title: string, anchor_label: string): Node
 		local comp = c :: Compose
 		focus_id = parent_id .. ".pending.field"
+		local label = if comp.path and comp.side and comp.from and comp.to
+			then model.comment_anchor_label(comp.path, comp.side, comp.from, comp.to)
+			else anchor_label
 		return ui_kit.composer_card({
 			key = "pending",
 			title = title,
-			anchor_label = anchor_label,
+			anchor_label = label,
+			show_anchor = true,
+			quote = comp.quote,
 			text = comp.text,
 			severity = comp.severity or "question",
 			show_severity = true,
@@ -1827,6 +1893,7 @@ local function build_view(s: State): (any, string?, string?)
 							end
 						end
 						if pending and pending.side == side and pending.to == n then
+							track_reveal("slot-pending", file_id .. ".slot-pending")
 							table.insert(file_kids, file_composer(
 								file_id,
 								"New comment",
@@ -1875,6 +1942,7 @@ local function build_view(s: State): (any, string?, string?)
 								table.insert(file_kids, file_thread(t, file_id))
 							end
 						elseif chunk.kind == "pending" and c then
+							track_reveal("slot-pending", file_id .. ".slot-pending")
 							table.insert(file_kids, file_composer(
 								file_id,
 								"New comment",
@@ -2499,6 +2567,15 @@ function M.define()
 					st.help = false
 					st.lsp_hover = { title = title, contents = contents, kind = kind }
 					st.cx:render()
+				end,
+				comment = function(st: State, anchor: any): string?
+					local problem = apply_comment(st, anchor)
+					if problem then
+						return problem
+					end
+					st.err = nil
+					load(st)
+					return nil
 				end,
 				ask_update = function(st: State, status: string, msg: string?)
 					st.ask = { status = status, msg = msg }

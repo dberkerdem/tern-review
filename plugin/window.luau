@@ -43,19 +43,25 @@ end
 
 -- Opens a review pointer: focuses a block already showing it, else opens
 -- the right block kind beside the focused pane.
-local function open_pointer(cx: WindowCx, pointer: string, how: How?, thread: string?, working: boolean?)
+local function open_pointer(cx: WindowCx, pointer: string, how: How?, thread: string?, working: boolean?, done: ((any, number?, string?) -> ())?)
 	send(cx, { op = "resolve", pointer = pointer }):next(function(answer, err, cx2)
 		if not cx2 then
 			return
 		end
 		if err or not answer or answer.error then
 			cx2:toast("error", "Cannot open the review", err or (answer and answer.error))
+			if done then
+				done(cx2, nil, nil)
+			end
 			return
 		end
 		if answer.pane then
 			cx2.layout:focus(answer.pane)
 			if thread then
 				send(cx2, { op = "select", pane = answer.pane, thread = thread, working = working })
+			end
+			if done then
+				done(cx2, answer.pane, answer.review)
 			end
 			return
 		end
@@ -67,6 +73,9 @@ local function open_pointer(cx: WindowCx, pointer: string, how: How?, thread: st
 		local pane = cx2:new_block(kind, args, how or "default")
 		if not pane then
 			cx2:toast("error", "Cannot open the review", "The tern-review plugin does not run on this host")
+		end
+		if done then
+			done(cx2, pane, answer.review)
 		end
 	end)
 end
@@ -472,6 +481,205 @@ tern.command({
 	keys = { "alt+cmd+r" },
 	run = function(cx)
 		review_this_file(cx, false)
+	end,
+})
+
+-- ---------- comments from Tern's own Git view ----------
+
+local CHANGED_DIFF = "This diff changed; refresh it and pick the line again."
+
+local function contains_pane(node: any, pane: number): boolean
+	if type(node) ~= "table" then
+		return false
+	end
+	if node.pane == pane then
+		return true
+	end
+	return contains_pane(node[1], pane) or contains_pane(node[2], pane)
+end
+
+local function is_glimpse(cx: WindowCx, pane: number?): boolean
+	if not pane then
+		return false
+	end
+	local info = cx.session:pane(pane)
+	local tab = if info and type(info.tab) == "number" then info.tab else cx.session:tab_of(pane)
+	if not tab then
+		return false
+	end
+	local lay = cx.session:layout(tab)
+	if not lay or contains_pane(lay.root, pane) then
+		return false
+	end
+	local floats: { any } = lay.floats or {}
+	for _, f in floats do
+		if type(f) == "table" and f.pane == pane then
+			return false
+		end
+	end
+	return true
+end
+
+local function close_review_overlay(cx: WindowCx, source_pane: number?)
+	if is_glimpse(cx, source_pane) then
+		cx:command("review_changes")
+	end
+end
+
+local function comment_git(cx: WindowCx, info: any, keyboard: boolean)
+	if info.host and not is_local(cx, info.host) then
+		cx:toast("info", "Comment in tern-review needs a local Git pane.")
+		return
+	end
+	local pane = info.pane
+	if not pane then
+		cx:toast("info", "Comment in tern-review needs a local Git pane.")
+		return
+	end
+	local r = cx.git:review(pane)
+	if not r then
+		cx:toast("info", "Open Review changes to comment in tern-review.")
+		return
+	end
+	if info.root and info.root ~= r.repo then
+		cx:toast("info", "This Git view is from another repository.")
+		return
+	end
+	local path = info.path or r.path
+	local lines = r.lines
+	if keyboard then
+		if not lines or not path then
+			cx:toast("info", "Select a diff line first.")
+			return
+		end
+	elseif not lines or r.path ~= info.path or lines.side ~= info.side or lines.from ~= info.from or lines.to ~= info.to then
+		cx:toast("info", CHANGED_DIFF)
+		return
+	end
+	if not path or not lines or type(lines.from) ~= "number" or type(lines.to) ~= "number" or lines.to < lines.from then
+		cx:toast("info", "Select a diff line first.")
+		return
+	end
+	local side, from, to, quote = lines.side, lines.from, lines.to, lines.quote
+	local source = r.source
+	local function submit(cx2: WindowCx, patch: string?)
+		local data: any = {
+			op = "git_comment",
+			repo = r.repo,
+			source = source,
+			path = path,
+			side = side,
+			from = from,
+			to = to,
+			quote = if type(quote) == "string" then quote else tern.json.null,
+			focused = cx2.session:focused(),
+		}
+		if patch then
+			data.patch = patch
+		end
+		send(cx2, data, 30000):next(function(answer, err, cx3)
+			if not cx3 then
+				return
+			end
+			if err then
+				cx3:toast("error", "Cannot comment", tostring(err))
+			elseif not answer or answer.error then
+				cx3:toast("info", (answer and answer.error) or "Cannot comment on this Git diff.")
+			elseif answer.pane then
+				close_review_overlay(cx3, pane)
+				cx3.layout:focus(answer.pane)
+			elseif answer.create and answer.pointer then
+				local review_id = answer.review
+				open_pointer(cx3, answer.pointer, "beside", nil, nil, function(cx4: WindowCx, opened: number?, rv: string?)
+					if not opened then
+						local id = rv or review_id
+						if id then
+							send(cx4, { op = "clear_comment", rv = id }):next(function() end)
+						end
+						return
+					end
+					close_review_overlay(cx4, pane)
+					cx4.layout:focus(opened)
+				end)
+			end
+		end)
+	end
+	local function with_patch(cx2: WindowCx)
+		if (source.kind == "worktree" and source.side == "unstaged") or source.kind == "commit" then
+			local opts: { path: string, rev: string?, staged: boolean } = { path = path, staged = false }
+			if source.kind == "commit" then
+				opts.rev = source.commit
+			end
+			cx2.git:diff(r.repo, opts):next(function(patch, err, cx3)
+				if not cx3 then
+					return
+				end
+				if err then
+					cx3:toast("info", CHANGED_DIFF)
+				else
+					submit(cx3, patch)
+				end
+			end)
+		else
+			submit(cx2, nil)
+		end
+	end
+	if source.kind == "worktree" and source.side == "unstaged" and side == "old" then
+		cx.git:status(r.repo):next(function(st, err, cx2)
+			if not cx2 then
+				return
+			end
+			if err or not st then
+				cx2:toast("info", CHANGED_DIFF)
+				return
+			end
+			for _, group in { st.staged, st.conflicts } do
+				for _, f in group do
+					if f.path == path or f.old_path == path then
+						cx2:toast("info", "This file has staged changes; the old side is HEAD. Comment on the new side.")
+						return
+					end
+				end
+			end
+			with_patch(cx2)
+		end)
+	else
+		with_patch(cx)
+	end
+end
+
+tern.command({
+	id = "git-comment",
+	block = "git",
+	title = "Review: comment",
+	description = "Comment on the picked Git lines in tern-review",
+	icon = "message",
+	keys = { "ctrl+alt+cmd+c" },
+	run = function(cx)
+		local pane = cx.session:focused()
+		local info = pane and cx.session:pane(pane)
+		if not pane or not info or info.kind ~= "git" then
+			cx:toast("info", "Focus a Git diff first.")
+			return
+		end
+		comment_git(cx, { pane = pane }, true)
+	end,
+})
+
+tern.git.line_item({
+	id = "comment",
+	title = "Comment in tern-review",
+	icon = "message",
+	run = function(info, cx)
+		comment_git(cx, {
+			pane = info.pane,
+			root = info.root,
+			host = info.host,
+			path = info.path,
+			side = info.side,
+			from = info.from,
+			to = info.to,
+		}, false)
 	end,
 })
 

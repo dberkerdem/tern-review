@@ -7,6 +7,7 @@ local doc = require("./lib/doc")
 local git = require("./lib/git")
 local shared = require("./lib/shared")
 local overlay = require("./lib/overlay")
+local git_comment = require("./lib/git_comment")
 
 -- Snapshot of the settings the window half reads (colors, open_markdown).
 trv.run({ "config", "list" }, nil, function(out, err)
@@ -98,6 +99,12 @@ tern.on("message", function(ev, cx): any
 	local op = data and data.op
 	if op == "native" then
 		native_threads(ev, data)
+		return nil
+	elseif op == "git_comment" then
+		git_comment.handle(ev, data)
+		return nil
+	elseif op == "clear_comment" then
+		shared.clear_comment(data.rv)
 		return nil
 	elseif op == "native_wait" then
 		return shared.native_wait(data.pane, data.reviews, ev)
