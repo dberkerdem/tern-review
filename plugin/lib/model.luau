@@ -456,6 +456,11 @@ function M.short_location(a: Anchor): string
 	return base
 end
 
+function M.comment_anchor_label(path: string, side: string, from: number, to: number): string
+	local range = if from == to then "line " .. tostring(from) else string.format("lines %d-%d", from, to)
+	return string.format("%s, %s, %s", path, side, range)
+end
+
 function M.format_anchor(a: Anchor): string
 	local first = a.line_start
 	if a.kind == "lines" and first then
@@ -1151,6 +1156,66 @@ function M.summary(t: Thread): string
 		table.insert(parts, "agent: " .. last.outcome)
 	end
 	return table.concat(parts, " · ")
+end
+
+local function patch_maps(patch: string): { old: { [number]: string }, new: { [number]: string } }
+	local old: { [number]: string } = {}
+	local new: { [number]: string } = {}
+	local old_n: number? = nil
+	local new_n: number? = nil
+	for line in string.gmatch(patch .. "\n", "(.-)\n") do
+		local old_start, new_start = string.match(line, "^@@ %-(%d+)[^ ]* %+(%d+)[^ ]* @@")
+		if old_start then
+			old_n = tonumber(old_start)
+			new_n = tonumber(new_start)
+		else
+			local prefix = string.sub(line, 1, 1)
+			local text = string.sub(line, 2)
+			if prefix == " " and old_n and new_n then
+				old[old_n] = text
+				new[new_n] = text
+				old_n += 1
+				new_n += 1
+			elseif prefix == "-" and old_n then
+				old[old_n] = text
+				old_n += 1
+			elseif prefix == "+" and new_n then
+				new[new_n] = text
+				new_n += 1
+			elseif prefix == "\\" then
+				-- "No newline at end of file" applies to the previous line.
+			else
+				old_n = nil
+				new_n = nil
+			end
+		end
+	end
+	return { old = old, new = new }
+end
+
+-- Checks the lines a unified patch exposes within the full endpoint span.
+-- Gaps between separated hunks are absent from `cx.git:diff`, so they are
+-- unchecked; both endpoints must be present and every present line must match.
+function M.patch_matches(patch: string, side: string, from: number, to: number, quote: string): boolean
+	local maps = patch_maps(patch)
+	local lines: { string } = {}
+	for text in string.gmatch(quote .. "\n", "(.-)\n") do
+		table.insert(lines, text)
+	end
+	if #lines ~= to - from + 1 then
+		return false
+	end
+	local map = if side == "old" then maps.old else maps.new
+	if map[from] == nil or map[to] == nil then
+		return false
+	end
+	for n = from, to do
+		local text = map[n]
+		if text ~= nil and text ~= lines[n - from + 1] then
+			return false
+		end
+	end
+	return true
 end
 
 -- Parses `tern-review://<op>?k=v&...` into op and params.

@@ -10,6 +10,7 @@ luau-lsp analyze --platform=standard --flag LuauSolverV2=false \
   host.luau window.luau lib/*.luau
 if command -v luau >/dev/null; then
   luau tests/model_test.luau
+  luau tests/comment_test.luau
 else
   echo "check: luau not installed; unit tests skipped" >&2
 fi

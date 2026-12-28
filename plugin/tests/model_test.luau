@@ -774,6 +774,37 @@ do
 	eq(many.files["513"], nil, "do not invalidate whole replacement with too many badges")
 end
 
+do
+	eq(model.comment_anchor_label("src/a.rs", "new", 3, 9), "src/a.rs, new, lines 3-9", "Git comma anchor label")
+	eq(model.comment_anchor_label("src/a.rs", "old", 2, 2), "src/a.rs, old, line 2", "single-line label")
+	local patch = table.concat({
+		"diff --git a/a.rs b/a.rs",
+		"@@ -1,3 +1,4 @@",
+		" one",
+		"-two",
+		"+new two",
+		"+three",
+		" four",
+	}, "\n")
+	eq(model.patch_matches(patch, "old", 2, 2, "two"), true, "old patch span")
+	eq(model.patch_matches(patch, "new", 2, 5, "new two\nthree\nfour\nfive"), false, "missing patch endpoint")
+	local split = table.concat({
+		"@@ -2,1 +2,1 @@",
+		"-two",
+		"+new two",
+		"@@ -5,1 +5,1 @@",
+		"-five",
+		"+new five",
+	}, "\n")
+	eq(model.patch_matches(split, "new", 2, 5, "new two\nthree\nfour\nnew five"), true, "gap lines are unchecked with full quote")
+	eq(model.patch_matches(split, "old", 2, 5, "two\nthree\nfour\nfive"), true, "old-side gap is unchecked with full quote")
+	eq(model.patch_matches(split, "new", 2, 5, "new two\nthree\nfour\nwrong"), false, "present line mismatch")
+	eq(model.patch_matches(split, "new", 2, 5, "new two\nthree\nfour"), false, "short quote")
+	eq(model.patch_matches(patch, "new", 2, 4, "new two\nthree\nfour"), true, "full patch match")
+	eq(model.patch_matches(patch, "new", 2, 4, "new two\nchanged\nfour"), false, "patch mismatch")
+	eq(model.patch_matches(patch, "old", 2, 4, "two\nthree\nfour"), false, "missing endpoint")
+end
+
 if failures > 0 then
 	error(string.format("%d failure(s)", failures))
 end

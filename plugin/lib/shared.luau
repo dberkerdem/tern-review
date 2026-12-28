@@ -29,6 +29,8 @@ export type Handlers = {
 	cursor_place: ((state: any) -> { path: string, line: number, text: string }?)?,
 	-- Displays an LSP hover result inside the block.
 	lsp_hover: ((state: any, title: string, contents: string, kind: string) -> ())?,
+	-- Opens a new-comment composer for the anchor; returns a problem message or nil.
+	comment: ((state: any, anchor: any) -> string?)?,
 }
 
 type Entry = { rv: string?, state: any, h: Handlers }
@@ -517,6 +519,31 @@ function M.take_pending(path: string): { from: number?, to: number? }?
 	pending[path] = nil
 	if p and tern.now() - p.at < 60000 then
 		return { from = p.from, to = p.to }
+	end
+	return nil
+end
+
+-- ---------- pending comments from a native Git view ----------
+
+local pending_comments: { [string]: { anchor: any, at: number } } = {}
+
+function M.now(): number
+	return tern.now()
+end
+
+function M.set_comment(rv: string, anchor: any)
+	pending_comments[rv] = { anchor = anchor, at = M.now() }
+end
+
+function M.clear_comment(rv: string)
+	pending_comments[rv] = nil
+end
+
+function M.take_comment(rv: string): any?
+	local p = pending_comments[rv]
+	pending_comments[rv] = nil
+	if p and M.now() - p.at < 60000 then
+		return p.anchor
 	end
 	return nil
 end

@@ -38,7 +38,7 @@ type HeaderOpts = {
 type TreeOpts = { active_path: string?, open_dirs: { [string]: boolean }, key: string?, parent_id: string? }
 type ThreadListOpts = { selected: string?, colors: { [string]: string }, key: string?, parent_id: string? }
 type ComposerOpts = {
-	title: string, anchor_label: string, text: string, severity: string?, show_severity: boolean, key: string?,
+	title: string, anchor_label: string, text: string, severity: string?, show_severity: boolean, key: string?, quote: string?, show_anchor: boolean?,
 }
 type ThreadOpts = {
 	selected: boolean,
@@ -230,12 +230,19 @@ end
 
 function M.composer_card(opts: ComposerOpts): Node
 	local children: { Node } = {}
+	if opts.show_anchor and opts.anchor_label ~= "" then
+		table.insert(children, ui.text({ ui.span(opts.anchor_label, "strong") }))
+	end
 	if opts.show_severity then
 		local items = {}
 		for _, severity in model.SEVERITIES do
 			table.insert(items, { id = severity, label = severity })
 		end
 		table.insert(children, ui.node("tabs", { key = "severity", variant = "segmented", items = items, active = opts.severity or "question", title = "Cycle severity (Tab)" }))
+	end
+	if opts.quote and opts.quote ~= "" then
+		table.insert(children, ui.text({ ui.span("Quoted text", "muted") }))
+		table.insert(children, ui.node("scroll", { max = { h = "8lines" } }, { ui.code(opts.quote) }))
 	end
 	table.insert(children, ui.node("editor", {
 		key = "field", text = opts.text, cursor = model.utf16_len(opts.text), maxLines = 8,
@@ -246,7 +253,12 @@ function M.composer_card(opts: ComposerOpts): Node
 		ui.text({ ui.span(hint, "muted") }),
 		toolbar({ small("Cancel", "cancel_compose"), small("Save draft", "save_compose", { variant = "primary", keys = { "enter" } }) }),
 	}))
-	return ui.card(opts.title, children, { key = opts.key or "compose", tone = "accent", icon = "pen", meta = opts.anchor_label })
+	return ui.card(opts.title, children, {
+		key = opts.key or "compose",
+		tone = "accent",
+		icon = "pen",
+		meta = if opts.show_anchor then nil else opts.anchor_label,
+	})
 end
 
 local OUTCOME_TONES: { [string]: string } = { fixed = "success", pushback = "warning", question = "info" }
