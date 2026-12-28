@@ -208,7 +208,36 @@ tern.on("agent_state", function(ev, cx)
 	end
 end)
 
-local function deliver(cx: WindowCx, ask_id: string, answer: any)
+-- omp sends a prompt, and its Stop, to the session it shows. While that is a
+-- subagent, goes back to main with the viewing header's own exit, as a click
+-- does; the draft stays. `left`: there was a subagent to leave. `composer`:
+-- omp shows its composer.
+local function back_to_main(cx: WindowCx, pane: number): (boolean, boolean)
+	local tree = cx.session:surface(pane, { root = "dock", nodes = 5000 })
+	local composer = false
+	-- A rooted read answers under `main`.
+	local nodes = { if type(tree) == "table" then tree.main else nil }
+	while #nodes > 0 do
+		local node = table.remove(nodes) :: TspNode
+		local p = node.p
+		local role = p and p.role
+		if role == "omp.composer.exit" then
+			cx.session:event(pane, { ev = "action", sf = (tree :: SurfaceTree).surface.id, id = node.id, act = (p :: any).actions.click })
+			return true, composer
+		end
+		composer = composer or (type(role) == "string" and string.find(role, "^omp%.editor") ~= nil)
+		for _, child in (node.c or {}) :: { TspNode } do
+			table.insert(nodes, child)
+		end
+	end
+	return false, composer
+end
+
+-- How often, and how far apart, an ask looks for omp to be back on main.
+local BACK_TRIES = 5
+local BACK_EVERY_MS = 300
+
+local function deliver(cx: WindowCx, ask_id: string, answer: any, tries: number)
 	local prompt = prompt_for(answer)
 	local root = answer.root
 	local pinned = if answer.agent_command ~= tern.json.null then answer.agent_command else nil
@@ -237,9 +266,21 @@ local function deliver(cx: WindowCx, ask_id: string, answer: any)
 		end
 		target = best and best.pane
 	end
+	-- Leaving a subagent takes omp a moment: ask once it shows main.
+	local viewing = target ~= nil and back_to_main(cx, target)
+	if viewing and tries > 0 then
+		tern.timer(BACK_EVERY_MS, function(cx2)
+			if cx2 then
+				deliver(cx2, ask_id, answer, tries - 1)
+			end
+		end)
+		return
+	end
 	local queued, behind = false, false
 	local ok, err = pcall(function()
-		if target then
+		if viewing then
+			error("omp still shows a subagent: go back to main, then send again", 0)
+		elseif target then
 			-- Read before the ask, which makes the agent show as working.
 			-- `try_ask` cannot say: a sleeping or starting chat answers
 			-- "queued", a busy omp takes the prompt into its turn: "accepted".
@@ -343,7 +384,7 @@ tern.route.link(function(link, cx)
 				if err then
 					cx2:toast("error", "Ask failed", err)
 				elseif answer then
-					deliver(cx2, ask_id, answer)
+					deliver(cx2, ask_id, answer, BACK_TRIES)
 				end
 			end)
 		end
@@ -906,28 +947,11 @@ local STOP_EVERY_MS = 1500
 -- One try at stopping the turn in `pane`. `cx.agents:interrupt` is omp's Stop
 -- while omp shows its composer, and Ctrl-C otherwise. `held`: Tern held the
 -- prompt, so the agent may still be starting, where Ctrl-C quits it; then only
--- omp's Stop is sent. That Stop acts on the session omp shows: over a subagent
--- it stops that one and main goes on, so first go back to main with the viewing
--- header's own exit, as a click does; the draft stays.
+-- omp's Stop is sent. That Stop acts on the session omp shows, so over a
+-- subagent this try only goes back to main.
 local function try_stop(cx: WindowCx, pane: number, held: boolean)
-	local tree = cx.session:surface(pane, { root = "dock", nodes = 5000 })
-	local composer = false
-	-- A rooted read answers under `main`.
-	local nodes = { if type(tree) == "table" then tree.main else nil }
-	while #nodes > 0 do
-		local node = table.remove(nodes) :: TspNode
-		local p = node.p
-		local role = p and p.role
-		if role == "omp.composer.exit" then
-			cx.session:event(pane, { ev = "action", sf = (tree :: SurfaceTree).surface.id, id = node.id, act = (p :: any).actions.click })
-			return
-		end
-		composer = composer or (type(role) == "string" and string.find(role, "^omp%.editor") ~= nil)
-		for _, child in (node.c or {}) :: { TspNode } do
-			table.insert(nodes, child)
-		end
-	end
-	if composer or not held then
+	local left, composer = back_to_main(cx, pane)
+	if not left and (composer or not held) then
 		cx.agents:interrupt(pane)
 	end
 end

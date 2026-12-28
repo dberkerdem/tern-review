@@ -917,5 +917,5 @@ The plugin talks to agents only through Tern: `cx.agents` to ask and stop, `agen
 
 - When an agent behaves differently, the fix belongs in Tern.
 - Stop calls `cx.agents:interrupt`. Tern 1.0.2 and later handle omp's composer action themselves.
-- One exception, until Tern's interrupt stops the main session by itself: omp's Stop acts on the session it shows, so over a subagent the plugin first runs the viewing header's own exit (`omp.composer.exit`), then interrupts.
+- One exception, until Tern's interrupt stops the main session by itself: omp's composer sends prompts and Stop to the session it shows, so over a subagent the plugin first runs the viewing header's own exit (`omp.composer.exit`), then asks or interrupts.
 - What an agent does to a thread is not part of this contract. It uses `trv`, whichever agent it is.
