@@ -606,6 +606,93 @@ do
 	eq(ended("done", 0, 0), "done|agent finished|false", "nothing was waiting")
 end
 
+-- Agent delivery failures end only the matching round and leave approvals alone.
+do
+	local rounds: { [string]: model.LiveRound } = {
+		rv_1 = { pane = 7, queued = true, stopping = false, seq = 1 },
+	}
+	local handled: { [number]: string } = {}
+	local function notice(ev: { pane: number, new: string }, agents: { model.AgentRow }): model.RoundNotice
+		return model.agent_round_notice(rounds, handled, ev, agents)
+	end
+	local failed = notice(
+		{ pane = 7, new = "waiting_input" },
+		{ { pane = 7, state = "waiting_input", delivery_error = "the chat closed before delivery" } }
+	)
+	eq(failed.kind, "not_delivered", "delivery error ends the matching round")
+	eq(failed.rv, "rv_1", "failed round is the active one")
+	eq(failed.detail, "the chat closed before delivery", "delivery reason reaches the review")
+	eq(
+		string.find(model.delivery_message(failed.detail), "Round not delivered:", 1, true) ~= nil,
+		true,
+		"not-delivered status"
+	)
+	rounds[failed.rv :: string] = nil
+	handled[7] = failed.detail :: string
+	eq(
+		notice(
+			{ pane = 7, new = "waiting_input" },
+			{ { pane = 7, state = "waiting_input", delivery_error = "the chat closed before delivery" } }
+		).kind,
+		"none",
+		"late error from an older round is ignored"
+	)
+
+	rounds.rv_2 = { pane = 8, queued = true, stopping = false, seq = 2 }
+	local approval = notice({ pane = 8, new = "waiting_input" }, { { pane = 8, state = "waiting_input" } })
+	eq(approval.kind, "event", "a real approval prompt is not a delivery failure")
+	eq(approval.what, "waiting_input", "approval still asks for input")
+
+	rounds.rv_old = { pane = 9, queued = true, stopping = false, seq = 3 }
+	rounds.rv_new = { pane = 9, queued = true, stopping = false, seq = 4 }
+	local newest = notice(
+		{ pane = 9, new = "waiting_input" },
+		{ { pane = 9, state = "waiting_input", delivery_error = "lost recipient" } }
+	)
+	eq(newest.rv, "rv_new", "newest round gets a delivery error")
+	rounds[newest.rv :: string] = nil
+	handled[9] = newest.detail :: string
+	eq(
+		notice(
+			{ pane = 9, new = "waiting_input" },
+			{ { pane = 9, state = "waiting_input", delivery_error = "lost recipient" } }
+		).kind,
+		"none",
+		"same error does not fail an older round"
+	)
+
+	rounds.rv_late = { pane = 10, queued = true, stopping = false, seq = 5 }
+	eq(
+		notice(
+			{ pane = 10, new = "waiting_input" },
+			{ { pane = 10, state = "working", delivery_error = "old round" } }
+		).kind,
+		"none",
+		"stale waiting_input event is ignored"
+	)
+
+	rounds.rv_mine = { pane = 11, queued = true, stopping = false, seq = 6 }
+	local agents = {
+		{ pane = 11, state = "waiting_input" },
+		{ pane = 12, state = "waiting_input", delivery_error = "other failed" },
+	}
+	eq(
+		notice({ pane = 12, new = "waiting_input" }, agents).kind,
+		"none",
+		"another agent's error does not touch this round"
+	)
+	eq(notice({ pane = 11, new = "waiting_input" }, agents).kind, "event", "this pane's approval is unaffected")
+	eq(
+		notice(
+			{ pane = 11, new = "waiting_input" },
+			{ { pane = 11, state = "waiting_input", delivery_error = "" } }
+		).kind,
+		"event",
+		"empty delivery error is not a failure"
+	)
+	eq(rounds.rv_mine ~= nil, true, "unrelated failure keeps the round")
+end
+
 do
 	local overlay = require("../lib/overlay")
 	local function line(id, sha, side, quote)

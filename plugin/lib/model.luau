@@ -1044,6 +1044,66 @@ function M.round_end(finish: string?, total: number?, left: number?): (string, s
 	return f.status, f.text, f.status == "error"
 end
 
+export type LiveRound = { pane: number, queued: boolean, stopping: boolean, seq: number }
+export type AgentRow = { pane: number, state: string, delivery_error: string? }
+export type RoundNotice = { kind: "none" | "event" | "not_delivered", rv: string?, what: string?, detail: string? }
+
+local function newest_round(rounds: { [string]: LiveRound }, pane: number): (string?, LiveRound?)
+	local rv: string? = nil
+	local best: LiveRound? = nil
+	for id, r in rounds do
+		if r.pane == pane and not r.stopping and (best == nil or r.seq > best.seq) then
+			rv = id
+			best = r
+		end
+	end
+	return rv, best
+end
+
+-- What an `agent_state` event means for the rounds assigned to its pane.
+-- Other panes, stale events and errors already attributed to a failed round
+-- do not touch the active rounds.
+function M.agent_round_notice(
+	rounds: { [string]: LiveRound },
+	handled: { [number]: string },
+	ev: { pane: number, new: string },
+	agents: { any }
+): RoundNotice
+	if ev.new ~= "waiting_input" and ev.new ~= "working" then
+		return { kind = "none" }
+	end
+	local agent: AgentRow? = nil
+	for _, a in agents do
+		if a.pane == ev.pane then
+			agent = a
+			break
+		end
+	end
+	if agent and agent.state ~= ev.new then
+		return { kind = "none" }
+	end
+	local rv, latest = newest_round(rounds, ev.pane)
+	if not rv or not latest then
+		return { kind = "none" }
+	end
+	if ev.new == "waiting_input" and agent and type(agent.delivery_error) == "string" and agent.delivery_error ~= "" then
+		if handled[ev.pane] == agent.delivery_error then
+			return { kind = "none" }
+		end
+		return { kind = "not_delivered", rv = rv, what = "not_delivered", detail = agent.delivery_error }
+	end
+	return { kind = "event", rv = rv, what = ev.new }
+end
+
+-- What the dock says when Tern could not deliver a round's prompt.
+function M.delivery_message(detail: string?): string
+	local reason: string? = if type(detail) == "string" then string.match(detail, "^%s*(.-)%s*$") else nil
+	if not reason or reason == "" then
+		reason = "the agent did not accept the prompt"
+	end
+	return "Round not delivered: " .. (reason :: string)
+end
+
 M.KEY_GROUPS = { "Move", "Threads", "Filter", "Review" }
 
 -- Help rows for one block kind, grouped, skipping keys the kind lacks.

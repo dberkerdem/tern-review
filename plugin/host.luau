@@ -107,7 +107,7 @@ tern.on("message", function(ev, cx): any
 		shared.asked(data.ask, data.ok == true, data.agent)
 		return true
 	elseif op == "round" then
-		shared.round_event(data.rv, data.what)
+		shared.round_event(data.rv, data.what, if type(data.detail) == "string" then data.detail else nil)
 		return true
 	elseif op == "rv" then
 		local e = shared.entry(data.pane)
