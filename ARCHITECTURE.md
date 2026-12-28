@@ -808,7 +808,7 @@ The goal is the full product, MUST and SHOULD; no throwaway spike. The CLI comes
 | 4 | Can `cx.layout:focus` be called inside a route handler? | The route returns `{handled = true}` at once and focuses (or creates the block) after the async lookup; two quick opens give one block. |
 | 5 | Is one node per diff line fast at 5,000 lines (GIT-8)? | Yes, with host-view `text` nodes. A 5,000-line added file: block loaded in about 0.36 s, 100 `j` presses took 2.3 s over `tern ctl` (about 23 ms each, including the ctl round trip). |
 | 6 | Is word-level selection inside a diff line needed? | No. Code anchors are line ranges (`--lines`); `c` uses the lines covered by a mouse or keyboard selection, or the cursor line. |
-| 7 | Can end-to-end runs use a separate Tern state and `DATA` (`TERN_CONFIG_DIR=<tmp>`)? | Yes. `plugin/tests/e2e-setup.sh` and `e2e-run.sh` run all scenarios in their own daemon and window. |
+| 7 | Can end-to-end runs use a separate Tern state and `DATA` (`TERN_CONFIG_DIR=<tmp>`)? | Yes. `plugin/tests/run.sh` runs the scenarios headless with `tern plugin test`, against a temporary `TRV_DATA` and repo (`plugin/tests/seed.sh`). |
 | 8 | Are file-block `selection` offsets into the raw file or Tern's buffer, for CRLF and BOM files? | Raw file. The plugin converts them to normalized offsets (drops the BOM, counts `\r\n` as one byte) before `--range`. |
 | 9 | Can a package mix host-view blocks and a UI bundle? | Yes since Tern 1.0.3 (#403). Both of ours are host views (section 2.1). |
 | 10 | Is ⌥⌘C free for "Review: comment"? | No. Tern's preset binds it to "copy path", and the preset wins. The command uses ⌃⌥⌘C. |

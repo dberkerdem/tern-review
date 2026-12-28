@@ -1,0 +1,16 @@
+# 2.2: a review shows the document's blocks and thread cards, and keeps the
+# highlights after an edit.
+size 1280 800
+ready
+run ". ./env" done
+open-files .tern-review/rv_1.review
+run "sleep 1" done
+plugins expect "c1 · blocking"
+plugins expect "rv_1"
+shot open
+tab 1
+run "printf 'Intro line.\n\n' | cat - design.md > d.tmp && mv d.tmp design.md; sleep 1" done
+tab 2
+plugins expect "Intro line."
+plugins expect "c2 · question"
+shot edited

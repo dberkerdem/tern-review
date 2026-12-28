@@ -1,0 +1,20 @@
+# 2.3: an agent reply from a shell shows without a key press; closing the
+# block stops the watcher.
+size 1280 800
+ready
+run ". ./env" done
+open-files .tern-review/rv_1.review
+run "sleep 1" done
+tab 2
+plugins expect "c1 · blocking"
+tab 1
+run "poll watching" done
+expect "PASS-42"
+run "trv thread reply rv_1 c2 --outcome fixed --body 'reply from a shell'; sleep 1" done
+tab 2
+plugins expect "reply from a shell"
+shot reply
+close
+run "sleep 1" done
+run "poll unwatched" done
+expect "PASS-42"
