@@ -1,14 +1,20 @@
-# A file-block shortcut opens the first draft without creating a review.
-size 1400 860
+# A file-block shortcut opens the first draft without creating a review; an
+# empty Esc writes nothing (DOC-10).
+size 1280 800
 ready
-# `wait` advances virtual time. Let trv's real lookup finish between frames.
-run "sleep 3"
-file fixture git
+run ". ./env" done
+file open @T@/repo/crlf.md tab
+expect-node ".mde"
 key Control+Alt+Meta+c
-wait 500
-finished
-wait 750
+wait 300
+key Control+Alt+Meta+c
 expect-node ".sf-editor.focused"
 plugins expect "Press C to comment"
-plugins expect "New comment"
-shot comment
+shot first-comment
+key Escape
+tab 1
+run "sleep 1" done
+run "want '(.reviews | length) == 0' review list --file crlf.md" done
+expect "PASS-42"
+tab 2
+close

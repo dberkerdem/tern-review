@@ -1,0 +1,33 @@
+# 2.7: select text, press c, type, Esc: the draft is stored on that quote and
+# the thread is saved; an empty Esc on a fresh comment writes nothing.
+size 1280 800
+ready
+run ". ./env" done
+open-files .tern-review/rv_1.review
+run "sleep 1" done
+plugins expect "Second para with"
+# Drag over "Second para" in the block.
+down 13 423
+move 50 423
+move 85 423
+up 85 423
+key c
+expect-node ".sf-editor.focused"
+type "Why second?"
+key Escape
+tab 1
+run "want '.drafts[] | select(.message.body == \"Why second?\")' draft list rv_1" done
+expect "PASS-42"
+run "want '.threads[] | select(.anchor.quote == \"Second para\")' thread list rv_1" done
+expect "PASS-42"
+tab 2
+plugins expect "Why second?"
+# A fresh comment (C on the selection), closed empty, writes nothing.
+key C
+expect-node ".sf-editor.focused"
+key Escape
+tab 1
+run "sleep 1" done
+run "want '(.threads | length) == 3' thread list rv_1" done
+expect "PASS-42"
+shot comment

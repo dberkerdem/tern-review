@@ -1,0 +1,70 @@
+# With no commits ahead of main, the review opens on the working tree.
+size 1280 800
+ready
+run ". ./env" done
+run "git checkout -qb wt-only main; printf 'Draft design\\nUncommitted change\\n' > design.md; git show HEAD:design.md >> design.md; printf 'pub fn x() {}\\npub fn y() {}\\npub fn z() {}\\n' > untracked.rs; trv review create --base main --title 'wt test' >/dev/null" done
+open-files .tern-review/rv_3.review
+run "sleep 1" done
+plugins expect "wt test"
+split right
+focus right
+run "export TRV_DATA=@T@/data PATH=@T@/bin:$PATH; . @T@/lib.sh" done
+focus left
+plugins expect "untracked.rs"
+plugins expect "Uncommitted change"
+# One-file mode starts on design.md (1/2) with compact context: the unchanged
+# "Second para" is not there yet, and neither is untracked.rs's content.
+plugins expect "1/2"
+key j
+key c
+expect-node ".sf-editor.focused"
+type "uncommitted note"
+key Enter
+focus right
+run "want '.threads[] | select(.anchor.sha == null and .anchor.path == \"design.md\" and .anchor.quote == \"Uncommitted change\" and .messages[0].body == \"uncommitted note\")' thread list rv_3" done
+expect "PASS-42"
+focus left
+# w shows full file context: the unchanged paragraph returns.
+key w
+focus right
+run "sleep 1" done
+focus left
+plugins expect "Second para with foo."
+plugins expect "Uncommitted change"
+# v marks design.md viewed and moves to the next file (2/2), untracked.rs.
+key v
+focus right
+run "want '.marks[] | select(.path == \"design.md\" and .sha == \"working-tree\" and .viewed == true)' viewed list rv_3" done
+expect "PASS-42"
+run "sleep 2" done
+focus left
+plugins expect "2/2"
+plugins expect "pub fn x() {}"
+# The next comment lands on the untracked file without moving the cursor.
+key c
+expect-node ".sf-editor.focused"
+type "untracked note"
+key Enter
+focus right
+run "want '.threads[] | select(.anchor.path == \"untracked.rs\" and .anchor.quote == \"pub fn x() {}\" and .messages[0].body == \"untracked note\")' thread list rv_3" done
+expect "PASS-42"
+focus left
+# m shows every file; z folds all files, hiding their diffs.
+key m
+focus right
+run "sleep 1" done
+focus left
+plugins expect "pub fn y() {}"
+key z
+focus right
+run "sleep 1" done
+focus left
+plugins expect "untracked.rs"
+expect-node ".sf-main:not(:has(.sf-diff-body))"
+key z
+focus right
+run "sleep 1" done
+focus left
+plugins expect "pub fn y() {}"
+plugins expect "Uncommitted change"
+shot working-tree

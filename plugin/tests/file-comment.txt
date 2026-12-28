@@ -1,0 +1,31 @@
+# 2.8 and Q8: ⌃⌥⌘C on a CRLF file without a review. A saved comment creates
+# the review, and the selection's raw byte offsets map to the right quote in
+# the normalized text.
+size 1280 800
+ready
+run ". ./env" done
+file open @T@/repo/crlf.md tab
+expect-node ".mde"
+# Drag over "foo" in the rendered file block.
+down 333 112
+move 341 112
+move 352 112
+up 352 112
+wait 300
+key Control+Alt+Meta+c
+wait 300
+plugins run plugin.tern-review.comment
+expect-node ".sf-editor.focused"
+wait 300
+click ".sf-editor"
+type "why foo"
+wait 300
+key Enter
+wait 500
+shot saved
+tab 1
+run "sleep 1" done
+run "want '(.reviews | length) == 1' review list --file crlf.md" done
+expect "PASS-42"
+run "want '.threads[0].anchor.quote == \"foo\"' thread list \"$(trv review list --file crlf.md | jq -r '.reviews[0].id')\"" done
+expect "PASS-42"
