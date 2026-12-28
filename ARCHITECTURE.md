@@ -472,7 +472,7 @@ Rules:
   - No claim reaches the host within 2 s: "no window took the ask".
   - The host answered the claim, but no `asked` with `ok = true` arrives within 10 s of that answer: "not delivered".
 - **No double asks.** While an ask id for the same round or thread is in flight, `a` does not mint a new one. A retry after a failure mints a new id.
-- **Busy agents.** `try_ask` reports `accepted`, `queued`, `busy` or `exited`. Only a prompt already queued for this review in the same pane can cover a second ask. Do not stop an unrelated turn while our prompt waits.
+- **Busy agents.** `try_ask` reports `accepted`, `queued`, `busy` or `exited`. Only a prompt already queued for this review in the same pane can cover a second ask. The answer does not say whether the agent is on other work (a sleeping or starting chat answers `queued`, a busy omp takes the prompt into its running turn and answers `accepted`), so Stop is refused when the agent was `working` or `waiting_input` before the ask.
 
 `Pin agent…` and the palette command `Review: pin agent...` open the same prompt with the current command. An empty submission clears the pin; Esc leaves it unchanged. The review watcher refreshes the dock.
 
@@ -908,7 +908,7 @@ stateDiagram-v2
 
 - `Ended` is one state with a reason: finished, failed, stopped, closed, left this window, or not delivered. The reason changes the text and whether Retry is offered.
 - Sending while the agent works adds the new threads to the same round.
-- Stop is refused while `Queued`: Ctrl-C would stop the agent's other work, and Tern cannot cancel a queued prompt.
+- Stop is refused while the round waits behind other work: it would stop that work, and Tern cannot cancel a queued prompt.
 - Only `Queued` is missing in the code today; it shows as "waiting for the agent".
 
 ### 13.4 Tern owns the agent contract
