@@ -143,8 +143,8 @@ local function inside(cwd: string, root: string): boolean
 end
 
 -- The agent pane each review's open round went to. Only these panes' events
--- count; any other agent is not ours. `queued`: the agent was busy with
--- something else, so its current turn may not be the round's.
+-- count; any other agent is not ours. `queued`: Tern holds the prompt. `behind`:
+-- the agent was on other work when asked, so its turn is not only the round's.
 type Round = model.LiveRound
 local rounds: { [string]: Round } = {}
 local round_seq = 0
@@ -208,7 +208,36 @@ tern.on("agent_state", function(ev, cx)
 	end
 end)
 
-local function deliver(cx: WindowCx, ask_id: string, answer: any)
+-- omp sends a prompt, and its Stop, to the session it shows. While that is a
+-- subagent, goes back to main with the viewing header's own exit, as a click
+-- does; the draft stays. `left`: there was a subagent to leave. `composer`:
+-- omp shows its composer.
+local function back_to_main(cx: WindowCx, pane: number): (boolean, boolean)
+	local tree = cx.session:surface(pane, { root = "dock", nodes = 5000 })
+	local composer = false
+	-- A rooted read answers under `main`.
+	local nodes = { if type(tree) == "table" then tree.main else nil }
+	while #nodes > 0 do
+		local node = table.remove(nodes) :: TspNode
+		local p = node.p
+		local role = p and p.role
+		if role == "omp.composer.exit" then
+			cx.session:event(pane, { ev = "action", sf = (tree :: SurfaceTree).surface.id, id = node.id, act = (p :: any).actions.click })
+			return true, composer
+		end
+		composer = composer or (type(role) == "string" and string.find(role, "^omp%.editor") ~= nil)
+		for _, child in (node.c or {}) :: { TspNode } do
+			table.insert(nodes, child)
+		end
+	end
+	return false, composer
+end
+
+-- How often, and how far apart, an ask looks for omp to be back on main.
+local BACK_TRIES = 5
+local BACK_EVERY_MS = 300
+
+local function deliver(cx: WindowCx, ask_id: string, answer: any, tries: number)
 	local prompt = prompt_for(answer)
 	local root = answer.root
 	local pinned = if answer.agent_command ~= tern.json.null then answer.agent_command else nil
@@ -237,9 +266,31 @@ local function deliver(cx: WindowCx, ask_id: string, answer: any)
 		end
 		target = best and best.pane
 	end
-	local queued = false
+	-- Leaving a subagent takes omp a moment: ask once it shows main.
+	local viewing = target ~= nil and back_to_main(cx, target)
+	if viewing and tries > 0 then
+		tern.timer(BACK_EVERY_MS, function(cx2)
+			if cx2 then
+				deliver(cx2, ask_id, answer, tries - 1)
+			end
+		end)
+		return
+	end
+	local queued, behind = false, false
 	local ok, err = pcall(function()
-		if target then
+		if viewing then
+			error("omp still shows a subagent: go back to main, then send again", 0)
+		elseif target then
+			-- Read before the ask, which makes the agent show as working.
+			-- `try_ask` cannot say: a sleeping or starting chat answers
+			-- "queued", a busy omp takes the prompt into its turn: "accepted".
+			-- On an open round of this review the work may be the round itself.
+			local open = rounds[answer.review]
+			if open and open.pane == target then
+				behind = open.behind == true
+			else
+				behind = busy_agent(cx, target) ~= nil
+			end
 			local status = cx.agents:try_ask(target, prompt).status
 			if status == "exited" then
 				error("The agent has exited", 0)
@@ -263,7 +314,7 @@ local function deliver(cx: WindowCx, ask_id: string, answer: any)
 		tern.kv.set("agent:" .. answer.review, target)
 		round_seq += 1
 		failed_error[target] = nil
-		rounds[answer.review] = { pane = target, queued = queued, stopping = false, seq = round_seq }
+		rounds[answer.review] = { pane = target, queued = queued, behind = behind, stopping = false, seq = round_seq }
 	end
 	send(cx, { op = "asked", ask = ask_id, ok = ok, agent = if target then "pane " .. tostring(target) else nil })
 	if not ok then
@@ -333,7 +384,7 @@ tern.route.link(function(link, cx)
 				if err then
 					cx2:toast("error", "Ask failed", err)
 				elseif answer then
-					deliver(cx2, ask_id, answer)
+					deliver(cx2, ask_id, answer, BACK_TRIES)
 				end
 			end)
 		end
@@ -893,6 +944,18 @@ end
 local STOP_TRIES = 6
 local STOP_EVERY_MS = 1500
 
+-- One try at stopping the turn in `pane`. `cx.agents:interrupt` is omp's Stop
+-- while omp shows its composer, and Ctrl-C otherwise. `held`: Tern held the
+-- prompt, so the agent may still be starting, where Ctrl-C quits it; then only
+-- omp's Stop is sent. That Stop acts on the session omp shows, so over a
+-- subagent this try only goes back to main.
+local function try_stop(cx: WindowCx, pane: number, held: boolean)
+	local left, composer = back_to_main(cx, pane)
+	if not left and (composer or not held) then
+		cx.agents:interrupt(pane)
+	end
+end
+
 -- Tern holds a prompt until its agent can take it, so the first interrupt may
 -- come before the round's turn: repeat until the agent rests.
 local function keep_stopping(cx: WindowCx, rv: string, r: Round, tries: number)
@@ -907,7 +970,7 @@ local function keep_stopping(cx: WindowCx, rv: string, r: Round, tries: number)
 		send(cx, { op = "round", rv = rv, what = "working" })
 		cx:toast("error", "The agent did not stop", "Stop it in pane " .. tostring(r.pane))
 	else
-		cx.agents:interrupt(a.pane)
+		try_stop(cx, a.pane, r.queued)
 		tern.timer(STOP_EVERY_MS, function(cx2)
 			if cx2 then
 				keep_stopping(cx2, rv, r, tries - 1)
@@ -930,8 +993,8 @@ local function stop_agent(cx: WindowCx)
 		local r = if err or type(rv) ~= "string" then nil else rounds[rv]
 		if not r or not busy_agent(cx2, r.pane) then
 			cx2:toast("info", "No agent is working on this review")
-		elseif r.queued then
-			-- This would stop the other work and leave the queued round.
+		elseif r.behind then
+			-- This would stop the other work, which the round waits behind.
 			cx2:toast("info", "Not stopped: the agent was busy with other work", "Stop it in pane " .. tostring(r.pane))
 		elseif not r.stopping then
 			r.stopping = true
