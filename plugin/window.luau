@@ -893,6 +893,31 @@ end
 local STOP_TRIES = 6
 local STOP_EVERY_MS = 1500
 
+-- `cx.agents:interrupt` is omp's Stop, which stops the turn of the session omp
+-- shows: over a subagent that one only, and main's turn goes on. Goes back to
+-- main with the viewing header's own exit, as a click on it does; the draft
+-- stays. False when omp shows no subagent.
+local function leave_subagent(cx: WindowCx, pane: number): boolean
+	local tree = cx.session:surface(pane, { root = "dock", nodes = 5000 })
+	if type(tree) ~= "table" then
+		return false
+	end
+	-- A rooted read answers under `main`.
+	local nodes = { tree.main }
+	while #nodes > 0 do
+		local node = table.remove(nodes) :: TspNode
+		local p = node.p
+		if p and p.role == "omp.composer.exit" then
+			cx.session:event(pane, { ev = "action", sf = tree.surface.id, id = node.id, act = p.actions.click })
+			return true
+		end
+		for _, child in (node.c or {}) :: { TspNode } do
+			table.insert(nodes, child)
+		end
+	end
+	return false
+end
+
 -- Tern holds a prompt until its agent can take it, so the first interrupt may
 -- come before the round's turn: repeat until the agent rests.
 local function keep_stopping(cx: WindowCx, rv: string, r: Round, tries: number)
@@ -907,7 +932,10 @@ local function keep_stopping(cx: WindowCx, rv: string, r: Round, tries: number)
 		send(cx, { op = "round", rv = rv, what = "working" })
 		cx:toast("error", "The agent did not stop", "Stop it in pane " .. tostring(r.pane))
 	else
-		cx.agents:interrupt(a.pane)
+		-- A viewed subagent is left first; the next try stops main.
+		if not leave_subagent(cx, a.pane) then
+			cx.agents:interrupt(a.pane)
+		end
 		tern.timer(STOP_EVERY_MS, function(cx2)
 			if cx2 then
 				keep_stopping(cx2, rv, r, tries - 1)
