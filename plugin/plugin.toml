@@ -1,7 +1,7 @@
 schema = 1
 id = "tern-review"
 name = "Review"
-version = "0.1.0"
+version = "0.2.0"
 description = "Review documents and code with agents: inline threads, rounds, and asks."
 icon = "mark"
 host = "host.luau"

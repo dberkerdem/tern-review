@@ -303,7 +303,7 @@ Always JSON, exit `0`, no side effects, needs no checkout. Generated from the cl
 {
   "ok": true,
   "cli": "trv",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "contract_version": 1,
   "commands": { "review": ["create", "list", "show", "..."], "thread": ["..."] },
   "aliases": { "r": "review", "t": "thread" },
