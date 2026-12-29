@@ -68,7 +68,21 @@ const VERBS: &[&str] = &[
     "list", "show", "create", "add", "set", "unset", "get", "rm", "edit", "reply", "send", "resolve", "reopen", "open",
     "close", "pin", "refresh", "print", "reset", "severity", "seen", "path", "apply",
 ];
-const NOUNS: &[&str] = &["review", "thread", "draft", "round", "viewed", "config", "prune", "skill", "schema", "watch"];
+const NOUNS: &[&str] = &["review", "thread", "draft", "round", "viewed", "config", "prune", "path", "skill", "schema", "watch"];
+
+#[cfg(unix)]
+#[test]
+fn path_resolves_symlinks_and_keeps_missing_paths() {
+    let env = Env::new();
+    let real = env.root().join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    let link = env.root().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let missing = env.root().join("missing");
+    let out = env.trv(&["path", link.to_str().unwrap(), missing.to_str().unwrap()]).ok();
+    assert_eq!(out["paths"][0], real.to_string_lossy().as_ref());
+    assert_eq!(out["paths"][1], missing.to_string_lossy().as_ref());
+}
 
 #[test]
 fn grammar_is_noun_verb_from_the_fixed_lists() {

@@ -142,6 +142,40 @@ local function inside(cwd: string, root: string): boolean
 	return cwd == root or string.sub(cwd, 1, #root + 1) == root .. "/"
 end
 
+local function local_host(cx: WindowCx): number?
+	for _, h in cx.hosts:list() do
+		if h.kind == "local" then
+			return h.id
+		end
+	end
+	return nil
+end
+
+local function pick_agent(agents: { any }, root: string, last: any, resolved: any, host_id: number?): any
+	local best: any = nil
+	for _, a in agents do
+		local row: any = a
+		if host_id == nil or row.host ~= host_id then
+			continue
+		end
+		local cwd = a.cwd
+		local hit = a.state ~= "exited" and type(cwd) == "string" and inside(cwd, root)
+		if not hit and resolved and resolved.cwds and type(cwd) == "string" then
+			local real = resolved.cwds[cwd]
+			hit = real ~= nil and inside(real, resolved.root)
+		end
+		if hit then
+			if a.pane == last then
+				return a
+			end
+			if not best or (a.state == "idle" and best.state ~= "idle") or (a.state == best.state and a.pane < best.pane) then
+				best = a
+			end
+		end
+	end
+	return best
+end
+
 -- The agent pane each review's open round went to. Only these panes' events
 -- count; any other agent is not ours. `queued`: Tern holds the prompt. `behind`:
 -- the agent was on other work when asked, so its turn is not only the round's.
@@ -237,41 +271,73 @@ end
 local BACK_TRIES = 5
 local BACK_EVERY_MS = 300
 
-local function deliver(cx: WindowCx, ask_id: string, answer: any, tries: number)
+local function deliver(cx: WindowCx, ask_id: string, answer: any, tries: number, resolved: any?)
 	local prompt = prompt_for(answer)
 	local root = answer.root
 	local pinned = if answer.agent_command ~= tern.json.null then answer.agent_command else nil
 	local agents = cx.agents:list()
+	local host_id = local_host(cx)
 	local target: number? = nil
 	if pinned then
 		for _, a in agents do
-			if a.command == pinned and a.state ~= "exited" then
+			local row: any = a
+			if host_id ~= nil and row.host == host_id and a.command == pinned and a.state ~= "exited" then
 				target = a.pane
 				break
 			end
 		end
 	else
 		local last = tern.kv.get("agent:" .. answer.review)
-		local best: any = nil
-		for _, a in agents do
-			if a.state ~= "exited" and type(a.cwd) == "string" and inside(a.cwd, root) then
-				if a.pane == last then
-					best = a
-					break
-				end
-				if not best or (a.state == "idle" and best.state ~= "idle") or (a.state == best.state and a.pane < best.pane) then
-					best = a
+		local best = pick_agent(agents, root, last, resolved, host_id)
+		target = best and best.pane
+		if not target and resolved == nil then
+			local paths: { string } = { root }
+			local candidates: { string } = {}
+			local seen: { [string]: boolean } = { [root] = true }
+			if host_id then
+				for _, a in agents do
+					local row: any = a
+					if a.state ~= "exited" and type(a.cwd) == "string" and row.host == host_id then
+						local cwd = a.cwd :: string
+						if not seen[cwd] then
+							seen[cwd] = true
+							table.insert(paths, cwd)
+							table.insert(candidates, cwd)
+						end
+					end
 				end
 			end
+			if #candidates > 0 then
+				send(cx, { op = "realpaths", paths = paths }, 3000):next(function(answer2, err, cx2)
+					if not cx2 then
+						return
+					end
+					local next_resolved: any = false
+					if not err and answer2 and type(answer2.paths) == "table" and #answer2.paths == #paths then
+						local real_root = answer2.paths[1]
+						if type(real_root) == "string" then
+							local cwds: { [string]: string } = {}
+							for i, cwd in candidates do
+								local real = answer2.paths[i + 1]
+								if type(real) == "string" then
+									cwds[cwd] = real
+								end
+							end
+							next_resolved = { root = real_root, cwds = cwds }
+						end
+					end
+					deliver(cx2, ask_id, answer, tries, next_resolved)
+				end)
+				return
+			end
 		end
-		target = best and best.pane
 	end
 	-- Leaving a subagent takes omp a moment: ask once it shows main.
 	local viewing = target ~= nil and back_to_main(cx, target)
 	if viewing and tries > 0 then
 		tern.timer(BACK_EVERY_MS, function(cx2)
 			if cx2 then
-				deliver(cx2, ask_id, answer, tries - 1)
+				deliver(cx2, ask_id, answer, tries - 1, resolved)
 			end
 		end)
 		return

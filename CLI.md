@@ -43,6 +43,7 @@ Verbs, always with the same meaning: `list` (alias `ls`), `show`, `create`, `add
 | `viewed` | `set`, `unset`, `list` | Viewed marks |
 | `config` | `path`, `list`, `get`, `set`, `reset` | Settings in the config file (section 5) |
 | `prune` | | Remove old approved/closed and old orphaned reviews (section 6) |
+| `path` | | Resolve local paths to their real paths (missing paths are returned unchanged) |
 | `skill` | `print` | Print `SKILL.md` |
 | `schema` | | Machine-readable contract (section 9) |
 | `watch` | | Change stream for the Tern plugin (stdin/stdout protocol, section 8) |

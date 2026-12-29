@@ -17,6 +17,8 @@ export TRV_DATA="$t/data"
 
 mkdir "$t/bin" "$t/data" "$t/home" "$t/scenarios"
 cp "$plugin/tests/lib.sh" "$t/lib.sh"
+cp "$plugin/tests/fake_agent.py" "$t/fake_agent.py"
+cp "$plugin/tests/slow_trv.sh" "$t/slow_trv.sh"
 ln -s "$plugin/../cli/target/debug/trv" "$t/bin/trv"
 # What a scenario sources in its pane, which starts in $t with a clean environment.
 {

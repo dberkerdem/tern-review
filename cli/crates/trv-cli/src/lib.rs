@@ -83,6 +83,11 @@ pub enum Noun {
     },
     /// Remove old approved/closed reviews and old orphaned reviews (reviewer only).
     Prune(PruneArgs),
+    /// Resolve local paths to their real paths (missing paths are returned unchanged).
+    Path {
+        #[arg(required = true, value_name = "PATH")]
+        paths: Vec<PathBuf>,
+    },
     /// The agent skill.
     Skill {
         #[command(subcommand)]

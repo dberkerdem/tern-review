@@ -1,0 +1,45 @@
+# A chat opened in a symlinked project is reused for both rounds.
+size 1280 800
+ready
+run ". ./env" done
+run "rm -f @T@/agent.log; ln -sfn repo ../link; cd ../link" done
+open-files @T@/repo/.tern-review/rv_1.review
+run "sleep 1" done
+plugins expect "c1 · blocking"
+tab 1
+agent-command "env TRV_DATA=@T@/data PATH=@T@/bin:$PATH python3 @T@/fake_agent.py @T@/agent.log"
+block agent
+wait 1000
+expect "fake agent ready"
+tab 2
+focus left
+wait 500
+key s
+tab 1
+focus left
+run "sleep 2" done
+tab 2
+focus left
+wait 500
+plugins expect "agent answered the thread"
+tab 1
+focus left
+run "trv --as reviewer thread add rv_1 --quote 'Second para' --body 'Round two' >/dev/null" done
+run "sleep 1" done
+tab 2
+focus left
+key s
+tab 1
+focus left
+run "sleep 2" done
+tab 2
+focus left
+wait 500
+plugins expect "agent answered the thread"
+tab 1
+focus left
+run "python3 @T@/fake_agent.py @T@/agent.log check-positive" done
+expect "PASS-42"
+tab 2
+focus left
+shot symlink-chat
