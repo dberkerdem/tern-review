@@ -117,6 +117,15 @@ local function is_local(cx: WindowCx, host: (string | number)?): boolean
 	return false
 end
 
+-- A pane on this machine, not one on a remote host whose cwd is a path there.
+local function pane_is_local(cx: WindowCx, pane: number): boolean
+	for _, h in cx.hosts:list() do
+		if h.kind == "local" then
+			return table.find(h.panes, pane) ~= nil
+		end
+	end
+	return false
+end
 
 tern.route.open(function(req, cx)
 	if string.sub(req.path, -7) == ".review" then
@@ -770,6 +779,10 @@ local function start_code_review(cx: WindowCx, base: string?)
 	local cwd = info and info.cwd
 	if not cwd then
 		cx:toast("info", "Focus a terminal or file in a git repo first")
+		return
+	end
+	if pane and not pane_is_local(cx, pane) then
+		cx:toast("info", "Start a code review from a local pane", "A remote pane's folder belongs to another machine")
 		return
 	end
 	send(cx, { op = "start_code", cwd = cwd, base = base or tern.json.null }):next(function(answer, err, cx2)
