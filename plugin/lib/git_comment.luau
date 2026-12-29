@@ -170,39 +170,14 @@ function M.handle(ev: HostMessage, data: any)
 				to = to,
 				quote = quote,
 			}
-			local panes = shared.panes_of(review.id)
-			if #panes > 0 then
-				for _, p in panes do
-					local e = shared.entry(p)
-					if e and type(e.state) == "table" and e.state.compose then
-						fail("An unsaved draft is open in " .. review.id .. "; save or cancel it first.")
-						return
-					end
-				end
-				local target = panes[1]
-				local focused = data.focused
-				if type(focused) == "number" then
-					for _, p in panes do
-						if p == focused then
-							target = p
-						end
-					end
-				end
-				local e = shared.entry(target)
-				if not e or not e.h.comment then
-					fail("Cannot open the comment in this review.")
-					return
-				end
-				local problem_text = e.h.comment(e.state, anchor)
-				if problem_text then
-					fail(problem_text)
-				else
-					ev:reply({ pane = target, review = review.id })
-				end
-			else
-				shared.set_comment(review.id, anchor)
-				ev:reply({ create = true, pointer = review.pointer, review = review.id })
-			end
+			ev:reply({
+				review = review.id,
+				kind = review.kind,
+				pointer = review.pointer,
+				anchor = anchor,
+				panes = tern.json.array(shared.panes_of(review.id)),
+				token = shared.set_comment(anchor),
+			})
 		end)
 	end
 

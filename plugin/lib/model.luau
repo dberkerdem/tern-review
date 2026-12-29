@@ -1276,6 +1276,23 @@ function M.symbol_col(line: string, selected: string?): (number, string)
 	return first_col or 1, first_word or ""
 end
 
+-- The pane in this window that already shows a review: one the host listed
+-- in this session, else the pane this window opened for it. The host can lag
+-- behind a new block, and a closed remembered pane must not be focused.
+function M.open_pane(panes: { number }?, remembered: number?, exists: (number) -> boolean): number?
+	if panes then
+		for _, pane in panes do
+			if exists(pane) then
+				return pane
+			end
+		end
+	end
+	if remembered and exists(remembered) then
+		return remembered
+	end
+	return nil
+end
+
 function M.parse_link(url: string): (string?, { [string]: string })
 	local op, query = string.match(url, "^tern%-review://([%w%-]+)%??(.*)$")
 	local params: { [string]: string } = {}

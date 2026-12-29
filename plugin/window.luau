@@ -41,66 +41,57 @@ local function send(cx: WindowCx, data: any, timeout: number?): Awaitable<any>
 	return cx.hosts:send("local", data, { timeout_ms = timeout or 15000 })
 end
 
--- Reviews this window routed in the last 2 s. Two quick opens of one review
--- in this window open one block; another window has its own map.
-local opening: { [string]: number } = {}
+-- The pane this window created for each review. Remembered until its pane
+-- closes, so another open can focus it before the host registers the block.
+local opened: { [string]: number } = {}
+
+local function pane_in_session(cx: WindowCx, pane: number): boolean
+	return cx.session:pane(pane) ~= nil
+end
 
 -- The pane in this window's session that shows a review, if any.
 local function own_review_pane(cx: WindowCx, panes: { number }?): number?
-	if panes then
-		for _, pane in panes do
-			if cx.session:pane(pane) then
-				return pane
-			end
-		end
-	end
-	return nil
+	return model.open_pane(panes, nil, function(pane)
+		return pane_in_session(cx, pane)
+	end)
 end
 
 -- Opens a review pointer: focuses a block already showing it in this window,
 -- else opens the right block kind beside the focused pane.
-local function open_pointer(cx: WindowCx, pointer: string, how: How?, thread: string?, working: boolean?, done: ((any, number?, string?) -> ())?)
+local function open_pointer(cx: WindowCx, pointer: string, how: How?, thread: string?, working: boolean?)
 	send(cx, { op = "resolve", pointer = pointer }):next(function(answer, err, cx2)
 		if not cx2 then
 			return
 		end
 		if err or not answer or answer.error then
 			cx2:toast("error", "Cannot open the review", err or (answer and answer.error))
-			if done then
-				done(cx2, nil, nil)
-			end
 			return
 		end
-		local own = own_review_pane(cx2, answer.panes)
+		local rv = if type(answer.review) == "string" then answer.review else nil
+		local own = model.open_pane(answer.panes, rv and opened[rv], function(pane)
+			return pane_in_session(cx2, pane)
+		end)
+		if rv and not own and opened[rv] then
+			opened[rv] = nil
+		end
 		if own then
+			if rv then
+				opened[rv] = own
+			end
 			cx2.layout:focus(own)
 			if thread then
 				send(cx2, { op = "select", pane = own, thread = thread, working = working })
 			end
-			if done then
-				done(cx2, own, answer.review)
-			end
 			return
-		end
-		local rv = if type(answer.review) == "string" then answer.review else nil
-		local t = rv and opening[rv]
-		if rv and t and tern.now() - t < 2000 then
-			return
-		end
-		if rv then
-			opening[rv] = tern.now()
 		end
 		local kind = if answer.kind == "git" then GIT_KIND else DOC_KIND
 		local args = if thread then { pointer, thread, if working then "working" else "combined" } else { pointer }
 		local pane = cx2:new_block(kind, args, how or "default")
-		if not pane then
-			if rv then
-				opening[rv] = nil
-			end
-			cx2:toast("error", "Cannot open the review", "The tern-review plugin does not run on this host")
+		if pane and rv then
+			opened[rv] = pane
 		end
-		if done then
-			done(cx2, pane, answer.review)
+		if not pane then
+			cx2:toast("error", "Cannot open the review", "The tern-review plugin does not run on this host")
 		end
 	end)
 end
@@ -351,7 +342,7 @@ local function deliver(cx: WindowCx, ask_id: string, answer: any, tries: number)
 		failed_error[target] = nil
 		rounds[answer.review] = { pane = target, queued = queued, behind = behind, stopping = false, seq = round_seq }
 	end
-	send(cx, { op = "asked", ask = ask_id, ok = ok, agent = if target then "pane " .. tostring(target) else nil })
+	send(cx, { op = "asked", ask = ask_id, ok = ok })
 	if not ok then
 		cx:toast("error", "Could not ask the agent", tostring(err))
 	end
@@ -658,7 +649,6 @@ local function comment_git(cx: WindowCx, info: any, keyboard: boolean)
 			from = from,
 			to = to,
 			quote = if type(quote) == "string" then quote else tern.json.null,
-			focused = cx2.session:focused(),
 		}
 		if patch then
 			data.patch = patch
@@ -671,22 +661,38 @@ local function comment_git(cx: WindowCx, info: any, keyboard: boolean)
 				cx3:toast("error", "Cannot comment", tostring(err))
 			elseif not answer or answer.error then
 				cx3:toast("info", (answer and answer.error) or "Cannot comment on this Git diff.")
-			elseif answer.pane then
-				close_review_overlay(cx3, pane)
-				cx3.layout:focus(answer.pane)
-			elseif answer.create and answer.pointer then
-				local review_id = answer.review
-				open_pointer(cx3, answer.pointer, "beside", nil, nil, function(cx4: WindowCx, opened: number?, rv: string?)
-					if not opened then
-						local id = rv or review_id
-						if id then
-							send(cx4, { op = "clear_comment", rv = id }):next(function() end)
+			elseif type(answer.review) == "string" and type(answer.pointer) == "string" and type(answer.anchor) == "table" then
+				local token = if type(answer.token) == "string" then answer.token else nil
+				local own = own_review_pane(cx3, answer.panes)
+				if own then
+					if token then
+						send(cx3, { op = "clear_comment", token = token }):next(function() end)
+					end
+					send(cx3, { op = "comment", pane = own, review = answer.review, anchor = answer.anchor }):next(function(res, err2, cx4)
+						if not cx4 then
+							return
 						end
+						if err2 or not res or res.error then
+							cx4:toast("info", "Cannot comment", tostring(err2 or (res and res.error)))
+							return
+						end
+						close_review_overlay(cx4, pane)
+						cx4.layout:focus(own)
+					end)
+				else
+					local kind = if answer.kind == "git" then GIT_KIND else DOC_KIND
+					local args: { string } = if kind == GIT_KIND then { answer.pointer, "", "", token or "" } else { answer.pointer }
+					local target = cx3:new_block(kind, args, "beside")
+					if not target then
+						if token then
+							send(cx3, { op = "clear_comment", token = token }):next(function() end)
+						end
+						cx3:toast("error", "Cannot open the review", "The tern-review plugin does not run on this host")
 						return
 					end
-					close_review_overlay(cx4, pane)
-					cx4.layout:focus(opened)
-				end)
+					close_review_overlay(cx3, pane)
+					cx3.layout:focus(target)
+				end
 			end
 		end)
 	end
