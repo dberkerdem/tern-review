@@ -74,6 +74,7 @@ export type State = {
 	lsp_hover: { title: string, contents: string, kind: string }?,
 	confirm: string?,
 	compose: Compose?,
+	comment_token: string?,
 	ask: { status: string, msg: string? }?,
 	gone: boolean,
 	err: string?,
@@ -560,7 +561,9 @@ load = function(s: State)
 		s.data = out
 		s.rv = out.review.id
 		shared.watch(s.cx.pane, out.review.id, out.cursor)
-		local pending_comment = shared.take_comment(out.review.id)
+		local token = s.comment_token
+		s.comment_token = nil
+		local pending_comment = if token then shared.take_comment(token) else nil
 		if pending_comment then
 			local problem = apply_comment(s, pending_comment)
 			if problem then
@@ -2527,7 +2530,7 @@ function M.define()
 				rows = {},
 				cursor = 0,
 				anchor = nil,
-				sel = if not sv then args[2] else nil,
+				sel = if not sv and type(args[2]) == "string" and args[2] ~= "" then args[2] else nil,
 				open = {},
 				open_dirs = {},
 				file_folded = {},
@@ -2537,6 +2540,7 @@ function M.define()
 				lsp_hover = nil,
 				confirm = nil,
 				compose = nil,
+				comment_token = if not sv and type(args[4]) == "string" and args[4] ~= "" then args[4] else nil,
 				ask = nil,
 				gone = false,
 				err = nil,

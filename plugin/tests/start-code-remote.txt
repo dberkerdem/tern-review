@@ -1,0 +1,11 @@
+# 7.3: Review: start code review from a pane on a remote host refuses before
+# running local trv in that host's folder (which here happens to be the same
+# filesystem path as the checkout).
+size 1280 800
+ready
+run ". ./env" done
+remote loopback can@devbox
+palette "Review: start code review"
+key Enter
+expect-node ".toast.info"
+shot start-code-remote

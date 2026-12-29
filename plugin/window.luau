@@ -41,41 +41,57 @@ local function send(cx: WindowCx, data: any, timeout: number?): Awaitable<any>
 	return cx.hosts:send("local", data, { timeout_ms = timeout or 15000 })
 end
 
--- Opens a review pointer: focuses a block already showing it, else opens
--- the right block kind beside the focused pane.
-local function open_pointer(cx: WindowCx, pointer: string, how: How?, thread: string?, working: boolean?, done: ((any, number?, string?) -> ())?)
+-- The pane this window created for each review. Remembered until its pane
+-- closes, so another open can focus it before the host registers the block.
+local opened: { [string]: number } = {}
+
+local function pane_in_session(cx: WindowCx, pane: number): boolean
+	return cx.session:pane(pane) ~= nil
+end
+
+-- The pane in this window's session that shows a review, if any.
+local function own_review_pane(cx: WindowCx, panes: { number }?): number?
+	return model.open_pane(panes, nil, function(pane)
+		return pane_in_session(cx, pane)
+	end)
+end
+
+-- Opens a review pointer: focuses a block already showing it in this window,
+-- else opens the right block kind beside the focused pane.
+local function open_pointer(cx: WindowCx, pointer: string, how: How?, thread: string?, working: boolean?)
 	send(cx, { op = "resolve", pointer = pointer }):next(function(answer, err, cx2)
 		if not cx2 then
 			return
 		end
 		if err or not answer or answer.error then
 			cx2:toast("error", "Cannot open the review", err or (answer and answer.error))
-			if done then
-				done(cx2, nil, nil)
-			end
 			return
 		end
-		if answer.pane then
-			cx2.layout:focus(answer.pane)
+		local rv = if type(answer.review) == "string" then answer.review else nil
+		local own = model.open_pane(answer.panes, rv and opened[rv], function(pane)
+			return pane_in_session(cx2, pane)
+		end)
+		if rv and not own and opened[rv] then
+			opened[rv] = nil
+		end
+		if own then
+			if rv then
+				opened[rv] = own
+			end
+			cx2.layout:focus(own)
 			if thread then
-				send(cx2, { op = "select", pane = answer.pane, thread = thread, working = working })
+				send(cx2, { op = "select", pane = own, thread = thread, working = working })
 			end
-			if done then
-				done(cx2, answer.pane, answer.review)
-			end
-			return
-		end
-		if answer.pending then
 			return
 		end
 		local kind = if answer.kind == "git" then GIT_KIND else DOC_KIND
 		local args = if thread then { pointer, thread, if working then "working" else "combined" } else { pointer }
 		local pane = cx2:new_block(kind, args, how or "default")
+		if pane and rv then
+			opened[rv] = pane
+		end
 		if not pane then
 			cx2:toast("error", "Cannot open the review", "The tern-review plugin does not run on this host")
-		end
-		if done then
-			done(cx2, pane, answer.review)
 		end
 	end)
 end
@@ -87,6 +103,16 @@ local function is_local(cx: WindowCx, host: (string | number)?): boolean
 	for _, h in cx.hosts:list() do
 		if h.kind == "local" then
 			return h.name == host or h.id == host
+		end
+	end
+	return false
+end
+
+-- A pane on this machine, not one on a remote host whose cwd is a path there.
+local function pane_is_local(cx: WindowCx, pane: number): boolean
+	for _, h in cx.hosts:list() do
+		if h.kind == "local" then
+			return table.find(h.panes, pane) ~= nil
 		end
 	end
 	return false
@@ -744,7 +770,6 @@ local function comment_git(cx: WindowCx, info: any, keyboard: boolean)
 			from = from,
 			to = to,
 			quote = if type(quote) == "string" then quote else tern.json.null,
-			focused = cx2.session:focused(),
 		}
 		if patch then
 			data.patch = patch
@@ -757,22 +782,38 @@ local function comment_git(cx: WindowCx, info: any, keyboard: boolean)
 				cx3:toast("error", "Cannot comment", tostring(err))
 			elseif not answer or answer.error then
 				cx3:toast("info", (answer and answer.error) or "Cannot comment on this Git diff.")
-			elseif answer.pane then
-				close_review_overlay(cx3, pane)
-				cx3.layout:focus(answer.pane)
-			elseif answer.create and answer.pointer then
-				local review_id = answer.review
-				open_pointer(cx3, answer.pointer, "beside", nil, nil, function(cx4: WindowCx, opened: number?, rv: string?)
-					if not opened then
-						local id = rv or review_id
-						if id then
-							send(cx4, { op = "clear_comment", rv = id }):next(function() end)
+			elseif type(answer.review) == "string" and type(answer.pointer) == "string" and type(answer.anchor) == "table" then
+				local token = if type(answer.token) == "string" then answer.token else nil
+				local own = own_review_pane(cx3, answer.panes)
+				if own then
+					if token then
+						send(cx3, { op = "clear_comment", token = token }):next(function() end)
+					end
+					send(cx3, { op = "comment", pane = own, review = answer.review, anchor = answer.anchor }):next(function(res, err2, cx4)
+						if not cx4 then
+							return
 						end
+						if err2 or not res or res.error then
+							cx4:toast("info", "Cannot comment", tostring(err2 or (res and res.error)))
+							return
+						end
+						close_review_overlay(cx4, pane)
+						cx4.layout:focus(own)
+					end)
+				else
+					local kind = if answer.kind == "git" then GIT_KIND else DOC_KIND
+					local args: { string } = if kind == GIT_KIND then { answer.pointer, "", "", token or "" } else { answer.pointer }
+					local target = cx3:new_block(kind, args, "beside")
+					if not target then
+						if token then
+							send(cx3, { op = "clear_comment", token = token }):next(function() end)
+						end
+						cx3:toast("error", "Cannot open the review", "The tern-review plugin does not run on this host")
 						return
 					end
-					close_review_overlay(cx4, pane)
-					cx4.layout:focus(opened)
-				end)
+					close_review_overlay(cx3, pane)
+					cx3.layout:focus(target)
+				end
 			end
 		end)
 	end
@@ -865,6 +906,10 @@ local function start_code_review(cx: WindowCx, base: string?)
 	local cwd = info and info.cwd
 	if not cwd then
 		cx:toast("info", "Focus a terminal or file in a git repo first")
+		return
+	end
+	if pane and not pane_is_local(cx, pane) then
+		cx:toast("info", "Start a code review from a local pane", "A remote pane's folder belongs to another machine")
 		return
 	end
 	send(cx, { op = "start_code", cwd = cwd, base = base or tern.json.null }):next(function(answer, err, cx2)

@@ -512,6 +512,8 @@ export type Node = {
 	--- Node kind (`"text"`, `"col"`, `"table"`, …).
 	k: string,
 	--- Props; any node also takes `key`, `tone`, `role` and `collapsed`. A `list` keeps its selected row in view only with `max = {lines = N}`.
+	--- `basis` is a fraction of the parent, `"content"` or a size such as `"60ch"`: in a `row` with `wrap = true`,
+	--- each window showing the block fits as many children on a line as its own width has room for.
 	--- A container with `transition = "layout"` (`transitionMs`, default 200) glides its descendants that carry a
 	--- `motionKey` (unique within it, kept across parents) to their new places on each update.
 	--- A container with `drag = act` lets the user drag its children to another index (a mouse drag; on a touch
@@ -645,8 +647,8 @@ export type MdOpts = {
 	cwd: string?,
 	--- `false`: shell code blocks offer no Run (for text the plugin does not trust).
 	run: boolean?,
-	--- Code block heads are icons (Run a play, Copy a copy turning into a check), their words in the tooltip
-	--- and accessible name.
+	--- Code block heads are icons (the language's own, Run a play, Copy a copy turning into a check), their
+	--- words in the tooltip and accessible name.
 	icons: boolean?,
 	--- `always`: code block heads always show, above the code; `hover` (default) shows them on hover or
 	--- focus, and always on a phone.
@@ -982,8 +984,8 @@ export type ReopenEvent = {
 	session: string,
 	--- `resume` or `restore` after a restart, `fork` in a fork.
 	how: "resume" | "restore" | "fork",
-	--- What runs before the flag: `omp` typed at a shell's prompt, an agent pane's own command, or `tern acp`; an
-	--- earlier plugin's result.
+	--- What runs before the flag: `omp` typed at a shell's prompt, an agent pane's own command (an omp's without its
+	--- first prompt), or `tern acp`; an earlier plugin's result.
 	command: string,
 	--- The command line the pane's shell was running (`sandbox -k omp`), when known.
 	line: string?,
