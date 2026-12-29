@@ -120,8 +120,18 @@ end)
 
 -- ---------- agent asks ----------
 
-local function prompt_for(answer: any): string
+local function prompt_for(answer: any, cover: boolean?): string
 	if answer.thread and answer.thread ~= tern.json.null then
+		if cover then
+			return string.format(
+				"Review %s: answer thread %s and every waiting thread with trv (skill: tern-review).\nRun: trv thread show %s %s\nRun: trv thread list %s --waiting",
+				answer.review,
+				answer.thread,
+				answer.review,
+				answer.thread,
+				answer.review
+			)
+		end
 		return string.format(
 			"Review %s: answer thread %s with trv (skill: tern-review).\nRun: trv thread show %s %s",
 			answer.review,
@@ -177,8 +187,9 @@ local function pick_agent(agents: { any }, root: string, last: any, resolved: an
 end
 
 -- The agent pane each review's open round went to. Only these panes' events
--- count; any other agent is not ours. `queued`: Tern holds the prompt. `behind`:
--- the agent was on other work when asked, so its turn is not only the round's.
+-- count; any other agent is not ours. `queued`: Tern holds the prompt; `covers`:
+-- the prompt covers the waiting list; `named`: the thread the prompt names.
+-- `behind`: the agent was on other work when asked, so its turn is not only the round's.
 type Round = model.LiveRound
 local rounds: { [string]: Round } = {}
 local round_seq = 0
@@ -281,7 +292,10 @@ end
 
 local function deliver(cx: WindowCx, ask_id: string, answer: any, tries: number, resolved: any?)
 	local prompt = prompt_for(answer)
+	local combined_prompt = prompt_for(answer, true)
 	local round_prompt = prompt_for({ review = answer.review, round = answer.round })
+	local named_thread = if type(answer.thread) == "string" and answer.thread ~= "" then answer.thread else nil
+	local waiting = if type(answer.waiting) == "table" then answer.waiting else {}
 	local root = answer.root
 	local pinned = if answer.agent_command ~= tern.json.null then answer.agent_command else nil
 	local agents = cx.agents:list()
@@ -354,50 +368,54 @@ local function deliver(cx: WindowCx, ask_id: string, answer: any, tries: number,
 		end)
 		return
 	end
-	local queued, behind, used_round = false, false, false
+	local queued, behind, used_cover, prompt_named = false, false, false, named_thread
 	local ok, err = pcall(function()
 		if viewing then
 			error("omp still shows a subagent: go back to main, then send again", 0)
 		elseif target then
 			-- Read before the ask, which makes the agent show as working.
-			-- A chat that cannot take the prompt now gets the round prompt:
-			-- the agent reads the waiting list when it runs, so later asks are
-			-- covered. An awake ready chat keeps the single-thread prompt.
+			-- A chat that cannot take the prompt now gets a prompt that names
+			-- its thread and every waiting thread: the agent reads the waiting
+			-- list when it runs, so later asks are covered. An awake ready chat
+			-- keeps the single-thread prompt.
 			local open = rounds[answer.review]
 			if open and open.pane == target then
 				behind = open.behind == true
 			else
 				behind = busy_agent(cx, target) ~= nil
 			end
-			local use_round = not ready_for_single(target_row)
-			if use_round then
-				prompt = round_prompt
+			local use_cover = named_thread == nil or not ready_for_single(target_row)
+			if use_cover then
+				prompt = if named_thread then combined_prompt else round_prompt
 			end
 			local status = cx.agents:try_ask(target, prompt).status
 			if status == "exited" then
 				error("The agent has exited", 0)
 			elseif status == "busy" then
-				-- Only coalesce a prompt already queued for this review; by
-				-- construction a queued prompt is a round prompt.
+				-- Only coalesce a prompt already queued for this review, and
+				-- only when it truly covers the new ask.
 				local pending = rounds[answer.review]
 				if not pending or pending.pane ~= target or not pending.queued then
 					error("The agent already has a pending prompt", 0)
 				end
-				queued = true
-				used_round = true
-			elseif status == "queued" then
-				if use_round then
-					queued = true
-					used_round = true
-				else
-					-- A ready-looking single prompt queued unexpectedly: do not
-					-- mark it as a covering round, so a later ask errors instead
-					-- of being silently dropped.
-					queued = false
-					used_round = false
+				if named_thread then
+					local is_waiting = table.find(waiting, named_thread) ~= nil
+					if pending.named ~= named_thread and not (pending.covers and is_waiting) then
+						error("The agent already has a pending prompt", 0)
+					end
+				elseif not pending.covers then
+					error("The agent already has a pending prompt", 0)
 				end
+				queued = true
+				used_cover = pending.covers == true
+				prompt_named = pending.named
+			elseif status == "queued" then
+				queued = true
+				used_cover = use_cover
+				prompt_named = named_thread
 			elseif status == "accepted" then
-				used_round = use_round
+				used_cover = use_cover
+				prompt_named = named_thread
 			else
 				error("The agent could not take the prompt", 0)
 			end
@@ -406,19 +424,20 @@ local function deliver(cx: WindowCx, ask_id: string, answer: any, tries: number,
 			if cmd == "" or cmd == tern.json.null then
 				cmd = nil
 			end
-			prompt = round_prompt
+			prompt = if named_thread then combined_prompt else round_prompt
 			target = cx.agents:start({ prompt = prompt, cwd = root, command = cmd })
 			queued = true
-			used_round = true
+			used_cover = true
+			prompt_named = named_thread
 		end
 	end)
 	if ok and target then
 		tern.kv.set("agent:" .. answer.review, target)
 		round_seq += 1
 		failed_error[target] = nil
-		rounds[answer.review] = { pane = target, queued = queued, behind = behind, stopping = false, seq = round_seq }
+		rounds[answer.review] = { pane = target, queued = queued, covers = used_cover, named = prompt_named, behind = behind, stopping = false, seq = round_seq }
 	end
-	send(cx, { op = "asked", ask = ask_id, ok = ok, agent = if target then "pane " .. tostring(target) else nil, round = used_round })
+	send(cx, { op = "asked", ask = ask_id, ok = ok, agent = if target then "pane " .. tostring(target) else nil, round = used_cover })
 	if not ok then
 		cx:toast("error", "Could not ask the agent", tostring(err))
 	end

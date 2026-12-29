@@ -858,9 +858,18 @@ local function ask(s: State, thread: string?)
 	end
 	local review = s.data.review
 	local id = shared.mint_ask(s.cx.pane)
-	local base = { review = s.rv, root = review.root, agent_command = review.agent_command, thread = thread, round = review.round }
 	local t = find(s, thread)
 	local has_drafts = if thread then (t ~= nil and t.messages[#t.messages].draft) else review.counts.drafts > 0
+	local waiting: { string } = {}
+	for _, th in threads(s) do
+		if th.waiting then
+			table.insert(waiting, th.id)
+		end
+	end
+	if thread and has_drafts and not table.find(waiting, thread) then
+		table.insert(waiting, thread)
+	end
+	local base = { review = s.rv, root = review.root, agent_command = review.agent_command, thread = thread, round = review.round, waiting = waiting }
 	s.ask = { status = "sending", msg = if thread then "asking about " .. thread else "sending round" }
 	if has_drafts then
 		local args = { "round", "send", s.rv :: string }

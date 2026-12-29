@@ -437,7 +437,16 @@ local function ask(s: State, thread: string?)
 		table.insert(args, "--thread")
 		table.insert(args, thread)
 	end
-	local base = { review = rv, root = review.root, agent_command = review.agent_command, thread = thread, round = review.round }
+	local waiting: { string } = {}
+	for _, th in threads(s) do
+		if th.waiting then
+			table.insert(waiting, th.id)
+		end
+	end
+	if thread and has_drafts and not table.find(waiting, thread) then
+		table.insert(waiting, thread)
+	end
+	local base = { review = rv, root = review.root, agent_command = review.agent_command, thread = thread, round = review.round, waiting = waiting }
 	if has_drafts then
 		trv.run(args, nil, function(out, err)
 			if err then

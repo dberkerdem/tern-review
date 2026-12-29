@@ -1,0 +1,38 @@
+# Ask c2 (waiting), then Ask c1 (already answered, not waiting) while the first
+# prompt is held. The second Ask shows the pending-prompt error and sends no prompt.
+size 1280 800
+ready
+run ". ./env" done
+run "rm -f @T@/agent.log; trv review create --doc design.md --title named-busy >/dev/null; trv --as reviewer thread add rv_3 --quote 'cache forever' --body one >/dev/null; trv --as reviewer thread add rv_3 --quote 'one' --body two >/dev/null; trv --as reviewer round send rv_3 --thread c1 >/dev/null; trv --as agent thread reply rv_3 c1 --outcome fixed --body 'already answered' >/dev/null; trv --as reviewer round send rv_3 --thread c2 >/dev/null" done
+open-files @T@/repo/.tern-review/rv_3.review
+run "sleep 1" done
+plugins expect "c1 · question"
+tab 1
+agent-command "env TRV_DATA=@T@/data PATH=@T@/bin:$PATH python3 @T@/fake_agent.py @T@/agent.log --delay=10"
+tab 2
+focus left
+wait 500
+key j
+key j
+key a
+wait 1000
+click 350 750
+wait 300
+key k
+key a
+wait 500
+plugins expect "not delivered; press a to retry"
+tab 1
+focus left
+run "sleep 12" done
+tab 2
+focus left
+wait 1000
+plugins expect "agent answered the thread"
+tab 1
+focus left
+run "python3 @T@/fake_agent.py @T@/agent.log check-only-c2" done
+expect "PASS-42"
+tab 2
+focus left
+shot named-ask-busy-error

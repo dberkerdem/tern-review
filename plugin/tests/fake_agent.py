@@ -98,17 +98,21 @@ def answer(text):
         r = run_trv(["thread", "list", rv, "--waiting"])
         threads = [t["id"] for t in json.loads(r.stdout).get("threads", [])] if r.returncode == 0 else []
         log("WAITING", rv=rv, threads=",".join(threads))
-        single = re.search(r"answer thread (c\d+)", text)
+        combined = re.search(r"answer thread (c\d+) and every waiting thread", text)
+        single = re.search(r"answer thread (c\d+)(?![^\n]*every waiting)", text)
         many = re.search(r"answer threads ([c\d,\s]+?) with", text)
-        if single:
-            wanted = {single.group(1)}
-        elif many:
-            wanted = set(re.findall(r"c\d+", many.group(1)))
+        if combined:
+            named = combined.group(1)
+            reply_threads = [named] + [t for t in threads if t != named]
         else:
-            wanted = None
-        for t in threads:
-            if wanted is not None and t not in wanted:
-                continue
+            if single:
+                wanted = {single.group(1)}
+            elif many:
+                wanted = set(re.findall(r"c\d+", many.group(1)))
+            else:
+                wanted = None
+            reply_threads = [t for t in threads if wanted is None or t in wanted]
+        for t in reply_threads:
             r = run_trv(["thread", "reply", rv, t, "--outcome", "fixed", "--body", "fixed by fake agent"])
             log("REPLY", rv=rv, thread=t, rc=r.returncode)
     except Exception as e:
@@ -143,6 +147,14 @@ def check(kind):
         replies = {l.split("thread=")[1].split()[0] for l in lines if l.startswith("REPLY ") and " rc=0" in l and "thread=" in l}
         want = {"c1", "c2"} if kind == "covered2" else {"c1", "c2", "c3"}
         ok = len(prompts) == 1 and replies == want
+    elif kind == "combined2":
+        replies = {l.split("thread=")[1].split()[0] for l in lines if l.startswith("REPLY ") and " rc=0" in l and "thread=" in l}
+        prompt = prompts[0] if len(prompts) == 1 else ""
+        ok = len(prompts) == 1 and replies == {"c1", "c2"} and "answer thread c1 and every waiting thread" in prompt and "trv thread list" in prompt
+    elif kind == "only-c2":
+        replies = {l.split("thread=")[1].split()[0] for l in lines if l.startswith("REPLY ") and " rc=0" in l and "thread=" in l}
+        prompt = prompts[0] if len(prompts) == 1 else ""
+        ok = len(prompts) == 1 and replies == {"c2"} and "answer thread c2 and every waiting thread" in prompt
     print("PASS-42" if ok else f"FAIL starts={start_pids} prompts={prompt_pids}")
     return 0 if ok else 1
 
@@ -158,6 +170,10 @@ def main():
         raise SystemExit(check("covered2"))
     if MODE == "check-covered3":
         raise SystemExit(check("covered3"))
+    if MODE == "check-combined2":
+        raise SystemExit(check("combined2"))
+    if MODE == "check-only-c2":
+        raise SystemExit(check("only-c2"))
     log("START", pane=os.environ.get("TERN_PANE", ""), cwd=os.getcwd(), pwd=os.environ.get("PWD", ""))
     if DELAY > 0:
         time.sleep(DELAY)
