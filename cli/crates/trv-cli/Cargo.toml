@@ -14,7 +14,7 @@ trv-core = { version = "0.1.0", path = "../trv-core" }
 
 [dev-dependencies]
 assert_cmd = "2.2.2"
-jsonschema = "0.67.0"
+jsonschema = "0.68.0"
 tempfile = "3.27.0"
 trv-store = { path = "../trv-store" }
 
