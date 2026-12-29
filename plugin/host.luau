@@ -111,7 +111,7 @@ tern.on("message", function(ev, cx): any
 	elseif op == "claim" then
 		return shared.claim(data.ask, ev)
 	elseif op == "asked" then
-		shared.asked(data.ask, data.ok == true, data.agent)
+		shared.asked(data.ask, data.ok == true, data.agent, data.round == true)
 		return true
 	elseif op == "round" then
 		shared.round_event(data.rv, data.what, if type(data.detail) == "string" then data.detail else nil)

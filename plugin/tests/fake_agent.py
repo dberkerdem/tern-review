@@ -16,6 +16,10 @@ import tty
 
 LOG = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else "agent.log"
 MODE = sys.argv[2] if len(sys.argv) > 2 else "agent"
+DELAY = 0.0
+if MODE.startswith("--delay="):
+    DELAY = float(MODE.split("=", 1)[1])
+    MODE = "agent"
 
 
 def log(kind, **fields):
@@ -94,7 +98,17 @@ def answer(text):
         r = run_trv(["thread", "list", rv, "--waiting"])
         threads = [t["id"] for t in json.loads(r.stdout).get("threads", [])] if r.returncode == 0 else []
         log("WAITING", rv=rv, threads=",".join(threads))
+        single = re.search(r"answer thread (c\d+)", text)
+        many = re.search(r"answer threads ([c\d,\s]+?) with", text)
+        if single:
+            wanted = {single.group(1)}
+        elif many:
+            wanted = set(re.findall(r"c\d+", many.group(1)))
+        else:
+            wanted = None
         for t in threads:
+            if wanted is not None and t not in wanted:
+                continue
             r = run_trv(["thread", "reply", rv, t, "--outcome", "fixed", "--body", "fixed by fake agent"])
             log("REPLY", rv=rv, thread=t, rc=r.returncode)
     except Exception as e:
@@ -125,6 +139,10 @@ def check(kind):
         ok = len(starts) == 2 and len(prompts) == 1 and prompt_pids == [start_pids[1]] and prompt_pids[0] != start_pids[0]
     elif kind == "one":
         ok = len(prompts) == 1 and any(l.startswith("REPLY ") and " rc=0" in l for l in lines)
+    elif kind in ("covered2", "covered3"):
+        replies = {l.split("thread=")[1].split()[0] for l in lines if l.startswith("REPLY ") and " rc=0" in l and "thread=" in l}
+        want = {"c1", "c2"} if kind == "covered2" else {"c1", "c2", "c3"}
+        ok = len(prompts) == 1 and replies == want
     print("PASS-42" if ok else f"FAIL starts={start_pids} prompts={prompt_pids}")
     return 0 if ok else 1
 
@@ -136,7 +154,13 @@ def main():
         raise SystemExit(check("other"))
     if MODE == "check-one":
         raise SystemExit(check("one"))
+    if MODE == "check-covered2":
+        raise SystemExit(check("covered2"))
+    if MODE == "check-covered3":
+        raise SystemExit(check("covered3"))
     log("START", pane=os.environ.get("TERN_PANE", ""), cwd=os.getcwd(), pwd=os.environ.get("PWD", ""))
+    if DELAY > 0:
+        time.sleep(DELAY)
     fd = sys.stdin.fileno()
     old = termios.tcgetattr(fd)
     tty.setcbreak(fd)
