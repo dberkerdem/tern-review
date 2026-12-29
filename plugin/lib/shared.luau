@@ -550,10 +550,9 @@ end
 
 -- ---------- opening a pointer file ----------
 
-local opening: { [string]: number } = {}
-
--- Answers the window's route: the review's id and kind, an open pane to
--- focus, or `pending` while the same review is already being opened.
+-- Answers the window's route: the review's id, kind and every pane showing
+-- it on this host. The window focuses one in its own session, or opens one
+-- here; the host cannot tell which windows own these panes.
 function M.resolve_open(pointer: string, ev: any)
 	trv.run({ "review", "show", pointer }, nil, function(out, err)
 		if err then
@@ -561,18 +560,11 @@ function M.resolve_open(pointer: string, ev: any)
 			return
 		end
 		local rv = out.review.id
-		local panes = M.panes_of(rv)
-		if #panes > 0 then
-			ev:reply({ review = rv, kind = out.review.kind, pane = panes[1] })
-			return
-		end
-		local t = opening[rv]
-		if t and tern.now() - t < 2000 then
-			ev:reply({ review = rv, kind = out.review.kind, pending = true })
-			return
-		end
-		opening[rv] = tern.now()
-		ev:reply({ review = rv, kind = out.review.kind })
+		ev:reply({
+			review = rv,
+			kind = out.review.kind,
+			panes = tern.json.array(M.panes_of(rv)),
+		})
 	end)
 end
 

@@ -41,8 +41,24 @@ local function send(cx: WindowCx, data: any, timeout: number?): Awaitable<any>
 	return cx.hosts:send("local", data, { timeout_ms = timeout or 15000 })
 end
 
--- Opens a review pointer: focuses a block already showing it, else opens
--- the right block kind beside the focused pane.
+-- Reviews this window routed in the last 2 s. Two quick opens of one review
+-- in this window open one block; another window has its own map.
+local opening: { [string]: number } = {}
+
+-- The pane in this window's session that shows a review, if any.
+local function own_review_pane(cx: WindowCx, panes: { number }?): number?
+	if panes then
+		for _, pane in panes do
+			if cx.session:pane(pane) then
+				return pane
+			end
+		end
+	end
+	return nil
+end
+
+-- Opens a review pointer: focuses a block already showing it in this window,
+-- else opens the right block kind beside the focused pane.
 local function open_pointer(cx: WindowCx, pointer: string, how: How?, thread: string?, working: boolean?, done: ((any, number?, string?) -> ())?)
 	send(cx, { op = "resolve", pointer = pointer }):next(function(answer, err, cx2)
 		if not cx2 then
@@ -55,23 +71,32 @@ local function open_pointer(cx: WindowCx, pointer: string, how: How?, thread: st
 			end
 			return
 		end
-		if answer.pane then
-			cx2.layout:focus(answer.pane)
+		local own = own_review_pane(cx2, answer.panes)
+		if own then
+			cx2.layout:focus(own)
 			if thread then
-				send(cx2, { op = "select", pane = answer.pane, thread = thread, working = working })
+				send(cx2, { op = "select", pane = own, thread = thread, working = working })
 			end
 			if done then
-				done(cx2, answer.pane, answer.review)
+				done(cx2, own, answer.review)
 			end
 			return
 		end
-		if answer.pending then
+		local rv = if type(answer.review) == "string" then answer.review else nil
+		local t = rv and opening[rv]
+		if rv and t and tern.now() - t < 2000 then
 			return
+		end
+		if rv then
+			opening[rv] = tern.now()
 		end
 		local kind = if answer.kind == "git" then GIT_KIND else DOC_KIND
 		local args = if thread then { pointer, thread, if working then "working" else "combined" } else { pointer }
 		local pane = cx2:new_block(kind, args, how or "default")
 		if not pane then
+			if rv then
+				opening[rv] = nil
+			end
 			cx2:toast("error", "Cannot open the review", "The tern-review plugin does not run on this host")
 		end
 		if done then
@@ -91,6 +116,7 @@ local function is_local(cx: WindowCx, host: (string | number)?): boolean
 	end
 	return false
 end
+
 
 tern.route.open(function(req, cx)
 	if string.sub(req.path, -7) == ".review" then
