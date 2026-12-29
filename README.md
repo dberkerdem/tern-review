@@ -142,8 +142,8 @@ The plugin needs `git` on the `PATH` that Tern's daemon sees (`trv` runs it), an
 | 1.0.3 (`8055aad39`) | Current plugin, including native Git notes, file-only shortcuts and agent delivery status |
 | 1.0.4 (`9f6b5a5ca59`) | Same as 1.0.3 |
 | 1.0.5 (`84aa0507dc7`) | Same as 1.0.3, with refreshed API types and native badge/typed-event fixes |
-| 1.0.6 (`d6485d8bb7d`) | Same as 1.0.3, with refreshed API comments |
-| 1.0.7 (`e66a2e03e39`) | Same as 1.0.3, with refreshed API comments |
+| 1.0.6 (`d6485d8bb7d`) | Same as 1.0.5, with refreshed API comments |
+| 1.0.7 (`e66a2e03e39`) | Same as 1.0.5, with refreshed API comments |
 
 The current plugin needs **Tern 1.0.3 or later**. Tern checks capabilities and event names, not version numbers.
 
