@@ -477,7 +477,7 @@ function M.claim(id: string, ev: any): any
 	return nil
 end
 
-function M.asked(id: string, ok: boolean)
+function M.asked(id: string, ok: boolean, round: boolean?)
 	local a = asks[id]
 	if not a then
 		return
@@ -486,7 +486,7 @@ function M.asked(id: string, ok: boolean)
 	asks[id] = nil
 	if ok then
 		show_round(a.answer.review, "working", "waiting for the agent", "asked")
-		begin_round(a.answer.review, a.answer.thread)
+		begin_round(a.answer.review, if round then nil else a.answer.thread)
 	else
 		update(a, "failed", "not delivered; press a to retry")
 	end

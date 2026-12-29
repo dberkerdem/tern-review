@@ -1049,7 +1049,7 @@ function M.round_end(finish: string?, total: number?, left: number?): (string, s
 	return f.status, f.text, f.status == "error"
 end
 
-export type LiveRound = { pane: number, queued: boolean, behind: boolean?, stopping: boolean, seq: number }
+export type LiveRound = { pane: number, queued: boolean, covers: boolean?, named: string?, behind: boolean?, stopping: boolean, seq: number }
 export type AgentRow = { pane: number, state: string, delivery_error: string? }
 export type RoundNotice = { kind: "none" | "event" | "not_delivered", rv: string?, what: string?, detail: string? }
 

@@ -1,0 +1,31 @@
+# c1 is already answered (not waiting), c2 is waiting. Ask c1 while the new agent
+# starts: the combined prompt names c1 and every waiting thread, and both get a reply.
+size 1280 800
+ready
+run ". ./env" done
+run "rm -f @T@/agent.log; trv review create --doc design.md --title named-answered >/dev/null; trv --as reviewer thread add rv_3 --quote 'cache forever' --body one >/dev/null; trv --as reviewer thread add rv_3 --quote 'one' --body two >/dev/null; trv --as reviewer round send rv_3 --thread c1 >/dev/null; trv --as agent thread reply rv_3 c1 --outcome fixed --body 'already answered' >/dev/null; trv --as reviewer round send rv_3 --thread c2 >/dev/null" done
+open-files @T@/repo/.tern-review/rv_3.review
+run "sleep 1" done
+plugins expect "c1 · question"
+tab 1
+agent-command "env TRV_DATA=@T@/data PATH=@T@/bin:$PATH python3 @T@/fake_agent.py @T@/agent.log --delay=5"
+tab 2
+focus left
+wait 500
+key j
+key a
+wait 300
+tab 1
+focus left
+run "sleep 8" done
+tab 2
+focus left
+wait 1000
+plugins expect "agent answered the thread"
+tab 1
+focus left
+run "python3 @T@/fake_agent.py @T@/agent.log check-combined2" done
+expect "PASS-42"
+tab 2
+focus left
+shot named-ask-answered
