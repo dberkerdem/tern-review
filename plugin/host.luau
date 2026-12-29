@@ -223,6 +223,22 @@ tern.on("message", function(ev, cx): any
 	elseif op == "pending" then
 		shared.set_pending(data.path, data.from, data.to)
 		return true
+	elseif op == "realpaths" then
+		if type(data.paths) ~= "table" then
+			return { error = "paths must be a list" }
+		end
+		local args = { "path" }
+		for _, p in data.paths do
+			table.insert(args, tostring(p))
+		end
+		trv.run(args, nil, function(out, err)
+			if err or not out or type(out.paths) ~= "table" then
+				ev:reply({ error = if err then err.error else "Invalid path list" })
+				return
+			end
+			ev:reply({ paths = out.paths })
+		end)
+		return nil
 	elseif op == "find_review" then
 		trv.run({ "review", "list", "--file", data.path }, nil, function(out, err)
 			if err then

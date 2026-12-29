@@ -68,7 +68,7 @@ const VERBS: &[&str] = &[
     "list", "show", "create", "add", "set", "unset", "get", "rm", "edit", "reply", "send", "resolve", "reopen", "open",
     "close", "pin", "refresh", "print", "reset", "severity", "seen", "path", "apply",
 ];
-const NOUNS: &[&str] = &["review", "thread", "draft", "round", "viewed", "config", "prune", "skill", "schema", "watch"];
+const NOUNS: &[&str] = &["review", "thread", "draft", "round", "viewed", "config", "prune", "path", "skill", "schema", "watch"];
 
 #[test]
 fn grammar_is_noun_verb_from_the_fixed_lists() {

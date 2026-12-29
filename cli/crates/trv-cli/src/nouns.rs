@@ -621,6 +621,11 @@ pub struct PruneArgs {
     pub dry_run: bool,
 }
 
+#[derive(Serialize)]
+struct ResolvedPaths {
+    paths: Vec<String>,
+}
+
 #[derive(Subcommand, Debug)]
 pub enum SkillVerb {
     /// Print SKILL.md.
@@ -647,6 +652,10 @@ pub(crate) fn dispatch(run: &Run, noun: crate::Noun, format: Format, notes: &mut
             ctx.require_reviewer("prune")?;
             let keep = ctx.config.keep_days();
             to_value(review::prune(&mut ctx, keep, a.dry_run)?)
+        }
+        Noun::Path { paths } => {
+            let paths = paths.iter().map(|p| trv_core::absolute(&run.cwd, p).to_string_lossy().into_owned()).collect();
+            to_value(ResolvedPaths { paths })
         }
         Noun::Skill { verb: SkillVerb::Print } => {
             if format == Format::Text {
