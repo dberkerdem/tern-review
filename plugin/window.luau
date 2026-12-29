@@ -463,7 +463,7 @@ local function deliver(cx: WindowCx, ask_id: string, answer: any, tries: number,
 		failed_error[target] = nil
 		rounds[answer.review] = { pane = target, queued = queued, covers = used_cover, named = prompt_named, behind = behind, stopping = false, seq = round_seq }
 	end
-	send(cx, { op = "asked", ask = ask_id, ok = ok, agent = if target then "pane " .. tostring(target) else nil, round = used_cover })
+	send(cx, { op = "asked", ask = ask_id, ok = ok, round = used_cover })
 	if not ok then
 		cx:toast("error", "Could not ask the agent", tostring(err))
 	end
