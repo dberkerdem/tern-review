@@ -1,0 +1,32 @@
+# A slow trv path lookup falls back without a late second prompt or a not-delivered block.
+size 1280 800
+ready
+run ". ./env" done
+run "rm -f @T@/agent.log; ln -sfn repo ../link; cd ../link; if [ ! -e ../bin/trv-real ]; then mv ../bin/trv ../bin/trv-real; fi; cp ../slow_trv.sh ../bin/trv; chmod +x ../bin/trv" done
+open-files @T@/repo/.tern-review/rv_1.review
+run "sleep 1" done
+plugins expect "c1 · blocking"
+tab 1
+agent-command "env TRV_DATA=@T@/data PATH=@T@/bin:$PATH python3 @T@/fake_agent.py @T@/agent.log"
+block agent
+wait 1000
+expect "fake agent ready"
+tab 2
+focus left
+wait 500
+key s
+tab 1
+focus left
+run "sleep 5" done
+tab 2
+focus left
+wait 500
+plugins expect "agent answered the thread"
+tab 1
+focus left
+run "python3 @T@/fake_agent.py @T@/agent.log check-one" done
+expect "PASS-42"
+run "mv -f ../bin/trv-real ../bin/trv" done
+tab 2
+focus left
+shot symlink-slow-path

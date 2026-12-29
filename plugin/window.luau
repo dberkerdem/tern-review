@@ -151,9 +151,13 @@ local function local_host(cx: WindowCx): number?
 	return nil
 end
 
-local function pick_agent(agents: { any }, root: string, last: any, resolved: any): any
+local function pick_agent(agents: { any }, root: string, last: any, resolved: any, host_id: number?): any
 	local best: any = nil
 	for _, a in agents do
+		local row: any = a
+		if host_id == nil or row.host ~= host_id then
+			continue
+		end
 		local cwd = a.cwd
 		local hit = a.state ~= "exited" and type(cwd) == "string" and inside(cwd, root)
 		if not hit and resolved and resolved.cwds and type(cwd) == "string" then
@@ -272,20 +276,21 @@ local function deliver(cx: WindowCx, ask_id: string, answer: any, tries: number,
 	local root = answer.root
 	local pinned = if answer.agent_command ~= tern.json.null then answer.agent_command else nil
 	local agents = cx.agents:list()
+	local host_id = local_host(cx)
 	local target: number? = nil
 	if pinned then
 		for _, a in agents do
-			if a.command == pinned and a.state ~= "exited" then
+			local row: any = a
+			if host_id ~= nil and row.host == host_id and a.command == pinned and a.state ~= "exited" then
 				target = a.pane
 				break
 			end
 		end
 	else
 		local last = tern.kv.get("agent:" .. answer.review)
-		local best = pick_agent(agents, root, last, resolved)
+		local best = pick_agent(agents, root, last, resolved, host_id)
 		target = best and best.pane
 		if not target and resolved == nil then
-			local host_id = local_host(cx)
 			local paths: { string } = { root }
 			local candidates: { string } = {}
 			local seen: { [string]: boolean } = { [root] = true }
@@ -303,7 +308,7 @@ local function deliver(cx: WindowCx, ask_id: string, answer: any, tries: number,
 				end
 			end
 			if #candidates > 0 then
-				send(cx, { op = "realpaths", paths = paths }):next(function(answer2, err, cx2)
+				send(cx, { op = "realpaths", paths = paths }, 3000):next(function(answer2, err, cx2)
 					if not cx2 then
 						return
 					end

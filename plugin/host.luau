@@ -237,7 +237,7 @@ tern.on("message", function(ev, cx): any
 				return
 			end
 			ev:reply({ paths = out.paths })
-		end)
+		end, nil, 2500)
 		return nil
 	elseif op == "find_review" then
 		trv.run({ "review", "list", "--file", data.path }, nil, function(out, err)

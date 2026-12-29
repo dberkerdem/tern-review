@@ -123,13 +123,19 @@ def check(kind):
         ok = len(starts) == 1 and len(prompts) == 2 and prompt_pids == [start_pids[0]] * 2
     elif kind == "other":
         ok = len(starts) == 2 and len(prompts) == 1 and prompt_pids == [start_pids[1]] and prompt_pids[0] != start_pids[0]
+    elif kind == "one":
+        ok = len(prompts) == 1 and any(l.startswith("REPLY ") and " rc=0" in l for l in lines)
     print("PASS-42" if ok else f"FAIL starts={start_pids} prompts={prompt_pids}")
     return 0 if ok else 1
 
 
 def main():
-    if MODE in ("check-positive", "check-other"):
-        raise SystemExit(check("positive" if MODE == "check-positive" else "other"))
+    if MODE == "check-positive":
+        raise SystemExit(check("positive"))
+    if MODE == "check-other":
+        raise SystemExit(check("other"))
+    if MODE == "check-one":
+        raise SystemExit(check("one"))
     log("START", pane=os.environ.get("TERN_PANE", ""), cwd=os.getcwd(), pwd=os.environ.get("PWD", ""))
     fd = sys.stdin.fileno()
     old = termios.tcgetattr(fd)
