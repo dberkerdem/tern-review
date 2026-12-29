@@ -1,6 +1,7 @@
 # 2.4: two opens at once give one block, and a later open focuses it. Closing
-# the block then lands on the shell, where `run` works; a second review block
-# would have the focus instead and fail the step.
+# the block and reopening it at once still gives one block; closing it then
+# lands on the shell, where `run` works; a second review block would have the
+# focus instead and fail the step.
 size 1280 800
 ready
 run ". ./env" done
@@ -9,6 +10,10 @@ run "sleep 1" done
 plugins expect "c1 · blocking"
 tab 1
 open-files .tern-review/rv_1.review
+run "sleep 1" done
+plugins expect "c1 · blocking"
+close
+open-files .tern-review/rv_1.review .tern-review/rv_1.review
 run "sleep 1" done
 plugins expect "c1 · blocking"
 close

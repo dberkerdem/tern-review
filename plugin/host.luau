@@ -103,15 +103,22 @@ tern.on("message", function(ev, cx): any
 	elseif op == "git_comment" then
 		git_comment.handle(ev, data)
 		return nil
+	elseif op == "comment" then
+		local e = shared.entry(data.pane)
+		if not e or e.rv ~= data.review or not e.h.comment then
+			return { error = "Open this review in this window first." }
+		end
+		local problem = e.h.comment(e.state, data.anchor)
+		return if problem then { error = problem } else { ok = true }
 	elseif op == "clear_comment" then
-		shared.clear_comment(data.rv)
+		shared.clear_comment(data.token)
 		return nil
 	elseif op == "native_wait" then
 		return shared.native_wait(data.pane, data.reviews, ev)
 	elseif op == "claim" then
 		return shared.claim(data.ask, ev)
 	elseif op == "asked" then
-		shared.asked(data.ask, data.ok == true, data.agent)
+		shared.asked(data.ask, data.ok == true)
 		return true
 	elseif op == "round" then
 		shared.round_event(data.rv, data.what, if type(data.detail) == "string" then data.detail else nil)

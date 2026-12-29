@@ -36,6 +36,7 @@ export type Handlers = {
 type Entry = { rv: string?, state: any, h: Handlers }
 
 local blocks: { [number]: Entry } = {}
+local pending_selects: { [number]: { thread: string, working: boolean? } } = {}
 
 function M.register(pane: number, state: any, h: Handlers)
 	blocks[pane] = { rv = nil, state = state, h = h }
@@ -110,6 +111,7 @@ type Round = {
 }
 
 local rounds: { [string]: Round } = {}
+local round_status: { [string]: { status: string, msg: string, ask: string } } = {}
 
 local start_watcher: () -> ()
 local check_round: (rv: string) -> ()
@@ -228,7 +230,22 @@ function M.watch(pane: number, rv: string, cursor: number)
 	end
 	M.unwatch(pane)
 	e.rv = rv
-	e.state.waiting_agent = rounds[rv] ~= nil
+	local st = round_status[rv]
+	if st then
+		local s = e.state
+		s.waiting_agent = st.status == "working" or st.status == "blocked"
+		s.ask = { status = st.ask, msg = st.msg }
+		pcall(function()
+			s.cx:status(st.status, { msg = st.msg })
+		end)
+	else
+		e.state.waiting_agent = rounds[rv] ~= nil
+	end
+	local pending = pending_selects[pane]
+	if pending then
+		pending_selects[pane] = nil
+		pcall(e.h.select, e.state, pending.thread, pending.working)
+	end
 	retain(rv, cursor)
 end
 
@@ -265,6 +282,7 @@ end
 function M.unregister(pane: number)
 	M.unwatch(pane)
 	blocks[pane] = nil
+	pending_selects[pane] = nil
 end
 
 function M.stop_watcher()
@@ -283,11 +301,13 @@ end
 
 -- ---------- rounds an agent is working on ----------
 
--- Tells the blocks that wait for `rv`'s agent. `ask` is the dock's status.
+-- Tells every block showing `rv` its agent round status. `ask` is the dock's
+-- status; the asking block can close while the round continues.
 local function show_round(rv: string, status: string, msg: string, ask: string)
+	round_status[rv] = { status = status, msg = msg, ask = ask }
 	for _, e in blocks do
 		local s = e.state
-		if e.rv == rv and s.waiting_agent then
+		if e.rv == rv then
 			s.waiting_agent = status == "working" or status == "blocked"
 			s.ask = { status = ask, msg = msg }
 			pcall(function()
@@ -375,7 +395,7 @@ end
 local seq = 0
 local function mint(prefix: string): string
 	seq += 1
-	return string.format("%s%d%04d", prefix, seq, math.floor(tern.now()) % 10000)
+	return string.format("%s%d%04d", prefix, seq, math.floor(M.now()) % 10000)
 end
 
 type Ask = {
@@ -457,7 +477,7 @@ function M.claim(id: string, ev: any): any
 	return nil
 end
 
-function M.asked(id: string, ok: boolean, agent: any)
+function M.asked(id: string, ok: boolean)
 	local a = asks[id]
 	if not a then
 		return
@@ -465,7 +485,7 @@ function M.asked(id: string, ok: boolean, agent: any)
 	a.asked = true
 	asks[id] = nil
 	if ok then
-		update(a, "asked", if type(agent) == "string" then "asked " .. agent else "asked the agent")
+		show_round(a.answer.review, "working", "waiting for the agent", "asked")
 		begin_round(a.answer.review, a.answer.thread)
 	else
 		update(a, "failed", "not delivered; press a to retry")
@@ -501,8 +521,10 @@ end
 
 function M.select_thread(pane: number, thread: string, working: boolean?)
 	local e = blocks[pane]
-	if e then
+	if e and e.rv then
 		e.h.select(e.state, thread, working)
+	else
+		pending_selects[pane] = { thread = thread, working = working }
 	end
 end
 
@@ -531,17 +553,19 @@ function M.now(): number
 	return tern.now()
 end
 
-function M.set_comment(rv: string, anchor: any)
-	pending_comments[rv] = { anchor = anchor, at = M.now() }
+function M.set_comment(anchor: any): string
+	local token = mint("m")
+	pending_comments[token] = { anchor = anchor, at = M.now() }
+	return token
 end
 
-function M.clear_comment(rv: string)
-	pending_comments[rv] = nil
+function M.clear_comment(token: string)
+	pending_comments[token] = nil
 end
 
-function M.take_comment(rv: string): any?
-	local p = pending_comments[rv]
-	pending_comments[rv] = nil
+function M.take_comment(token: string): any?
+	local p = pending_comments[token]
+	pending_comments[token] = nil
 	if p and M.now() - p.at < 60000 then
 		return p.anchor
 	end
@@ -550,10 +574,9 @@ end
 
 -- ---------- opening a pointer file ----------
 
-local opening: { [string]: number } = {}
-
--- Answers the window's route: the review's id and kind, an open pane to
--- focus, or `pending` while the same review is already being opened.
+-- Answers the window's route: the review's id, kind and every pane showing
+-- it on this host. The window focuses one in its own session, or opens one
+-- here; the host cannot tell which windows own these panes.
 function M.resolve_open(pointer: string, ev: any)
 	trv.run({ "review", "show", pointer }, nil, function(out, err)
 		if err then
@@ -561,18 +584,11 @@ function M.resolve_open(pointer: string, ev: any)
 			return
 		end
 		local rv = out.review.id
-		local panes = M.panes_of(rv)
-		if #panes > 0 then
-			ev:reply({ review = rv, kind = out.review.kind, pane = panes[1] })
-			return
-		end
-		local t = opening[rv]
-		if t and tern.now() - t < 2000 then
-			ev:reply({ review = rv, kind = out.review.kind, pending = true })
-			return
-		end
-		opening[rv] = tern.now()
-		ev:reply({ review = rv, kind = out.review.kind })
+		ev:reply({
+			review = rv,
+			kind = out.review.kind,
+			panes = tern.json.array(M.panes_of(rv)),
+		})
 	end)
 end
 

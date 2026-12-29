@@ -16,19 +16,23 @@ local function eq(got: any, want: any, what: string)
 	end
 end
 
--- Pending native-Git comments expire after 60s and can be cleared when opening fails.
+-- Pending native-Git comments expire after 60s, are keyed per opened block,
+-- and can be cleared when opening fails.
 do
 	clock = 0
-	shared.set_comment("rv_1", { path = "a.rs" })
+	local t1 = shared.set_comment({ path = "a.rs" })
+	local t2 = shared.set_comment({ path = "b.rs" })
+	eq(t1 ~= t2, true, "tokens differ per open")
 	clock = 59999
-	eq(shared.take_comment("rv_1") ~= nil, true, "fresh pending comment")
-	shared.set_comment("rv_1", { path = "a.rs" })
+	eq(shared.take_comment(t1) ~= nil, true, "fresh pending comment")
+	eq(shared.take_comment(t2) ~= nil, true, "first token does not take the second")
+	local t3 = shared.set_comment({ path = "a.rs" })
 	clock = 119999
-	eq(shared.take_comment("rv_1"), nil, "expired pending comment")
+	eq(shared.take_comment(t3), nil, "expired pending comment")
 	clock = 0
-	shared.set_comment("rv_1", { path = "a.rs" })
-	shared.clear_comment("rv_1")
-	eq(shared.take_comment("rv_1"), nil, "cleared pending comment")
+	local t4 = shared.set_comment({ path = "a.rs" })
+	shared.clear_comment(t4)
+	eq(shared.take_comment(t4), nil, "cleared pending comment")
 end
 
 -- Commit ids never match an empty string.

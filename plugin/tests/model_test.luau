@@ -805,6 +805,20 @@ do
 	eq(model.patch_matches(patch, "old", 2, 4, "two\nthree\nfour"), false, "missing endpoint")
 end
 
+do
+	local session = { [7] = true }
+	local function exists(id: number): boolean
+		return session[id] == true
+	end
+	eq(model.open_pane({ 7 }, nil, exists), 7, "open review in this session")
+	eq(model.open_pane({ 9 }, nil, exists), nil, "review pane in another window is not ours")
+	eq(model.open_pane({}, 7, exists), 7, "remembered pane before the host registers it")
+	session[7] = nil
+	eq(model.open_pane({}, 7, exists), nil, "closed remembered pane is ignored")
+	session[8] = true
+	eq(model.open_pane({}, 8, exists), 8, "second back-to-back open reuses the first block")
+end
+
 if failures > 0 then
 	error(string.format("%d failure(s)", failures))
 end
