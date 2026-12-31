@@ -1,0 +1,20 @@
+# A blocking thread colors the native file count red.
+size 1280 800
+ready
+run ". ./env" done
+run "printf '# Design\n\nWe cache briefly.\n\n- one\n- two\n\nSecond para with foo.\n' > design.md; trv --as reviewer thread add rv_2 --working-tree --file design.md --side new --lines 3-3 --severity blocking --body 'red badge' >/dev/null" done
+git open "@T@/repo"
+git wait
+git review wip
+git wait
+split right
+focus right
+wait 200
+run "sleep 1.5" done
+wait 200
+run "sleep 1.5" done
+wait 200
+run "sleep 0.2" done
+wait 200
+expect-node ".ki-badge.bad"
+shot badge-tone

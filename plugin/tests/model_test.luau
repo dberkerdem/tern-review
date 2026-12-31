@@ -775,6 +775,42 @@ do
 end
 
 do
+	local overlay = require("../lib/overlay")
+	local function thread(id, path, severity)
+		return {
+			id = id, status = "draft", severity = severity,
+			anchor = { kind = "lines", path = path, side = "new", line_start = 1, line_end = 1, quote = "line" },
+			messages = { { author = "reviewer", body = "note" } },
+		}
+	end
+	local data: any = {
+		review = { id = "rv_1", root = "/repo", kind = "git", state = "active" },
+		threads = {
+			thread("question", "question.rs", "question"),
+			thread("blocking", "blocking.rs", "blocking"),
+			thread("nit", "nit.rs", "nit"),
+			thread("mixed-n", "mixed.rs", "nit"),
+			thread("mixed-q", "mixed.rs", "question"),
+			thread("mixed-b", "mixed.rs", "blocking"),
+		},
+		working_diff = {
+			{ path = "question.rs", hunks = { { lines = { { new = 1, text = "line" } } } } },
+			{ path = "blocking.rs", hunks = { { lines = { { new = 1, text = "line" } } } } },
+			{ path = "nit.rs", hunks = { { lines = { { new = 1, text = "line" } } } } },
+			{ path = "mixed.rs", hunks = { { lines = { { new = 1, text = "line" } } } } },
+		},
+	}
+	local out = overlay.empty()
+	overlay.add(out, data, { kind = "worktree", side = "unstaged" }, {})
+	eq(out.files["question.rs"].tone, "warning", "question badge tone")
+	eq(out.files["blocking.rs"].tone, "error", "blocking badge tone")
+	eq(out.files["nit.rs"].tone, "info", "nit badge tone")
+	eq(out.files["mixed.rs"].tone, "error", "file badge keeps the most severe tone")
+	eq(out.notes[1].tone, "warning", "question note tone")
+	eq(out.notes[2].tone, "error", "blocking note tone")
+end
+
+do
 	eq(model.comment_anchor_label("src/a.rs", "new", 3, 9), "src/a.rs, new, lines 3-9", "Git comma anchor label")
 	eq(model.comment_anchor_label("src/a.rs", "old", 2, 2), "src/a.rs, old, line 2", "single-line label")
 	local patch = table.concat({
