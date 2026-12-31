@@ -410,12 +410,13 @@ pub enum WatchLine {
     DocChanged { review: String, file: String },
     CommitsChanged { review: String },
     ReviewGone { review: String },
+    ConfigChanged,
     WatchError { review: Option<String>, error_kind: String, error: String },
 }
 
 impl WatchLine {
-    pub const KINDS: [&'static str; 5] =
-        ["event", "doc-changed", "commits-changed", "review-gone", "watch-error"];
+    pub const KINDS: [&'static str; 6] =
+        ["event", "doc-changed", "commits-changed", "review-gone", "config-changed", "watch-error"];
 }
 
 /// Success payload type of each command, by command path.

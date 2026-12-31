@@ -127,7 +127,12 @@ tern.route.open(function(req, cx)
 		return { handled = true }
 	end
 	if req.origin ~= "carly" and string.lower(string.sub(req.path, -3)) == ".md"
-		and config()["review.open_markdown"] == true and is_local(cx, req.host) then
+		and is_local(cx, req.host) then
+		local enabled = config()["review.open_markdown"] == true
+		send(cx, { op = "refresh_config" })
+		if not enabled then
+			return nil
+		end
 		local path = req.path
 		send(cx, { op = "find_review", path = path }):next(function(answer, err, cx2)
 			if not cx2 then

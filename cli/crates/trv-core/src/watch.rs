@@ -78,6 +78,9 @@ pub fn run<R: BufRead + Send + 'static, W: Write>(ctx: &mut Ctx, input: R, outpu
     spawn_reader(input, tx);
 
     let stamp = key(ctx.store.stamp_path());
+    let config_file = key(&ctx.config.file);
+    // Dotfile symlinks: watch the target's parent too, including rename-on-save.
+    let config_target = canon(&config_file);
     // Registered again on every `watch` line: a folder deleted and created
     // again (a branch switch, a re-cloned checkout) loses its OS watch.
     let add_dir = |w: &mut notify::RecommendedWatcher, d: &Path, recursive: bool| {
@@ -91,9 +94,17 @@ pub fn run<R: BufRead + Send + 'static, W: Write>(ctx: &mut Ctx, input: R, outpu
     if let Some(dir) = stamp.parent() {
         add_dir(&mut watcher, dir, false);
     }
+    if let Some(dir) = config_file.parent().filter(|d| Some(*d) != stamp.parent()) {
+        add_dir(&mut watcher, dir, false);
+    }
+    if let Some(dir) = config_target.parent().filter(|d| Some(*d) != config_file.parent()) {
+        add_dir(&mut watcher, dir, false);
+    }
 
     let mut watched: BTreeMap<i64, Watched> = BTreeMap::new();
     let mut out = Out { w: output, closed: false };
+    // Read settings now: writes before folder registration produced no event.
+    out.line(&WatchLine::ConfigChanged);
     loop {
         if out.closed {
             return Ok(());
@@ -128,6 +139,9 @@ pub fn run<R: BufRead + Send + 'static, W: Write>(ctx: &mut Ctx, input: R, outpu
         }
         if !changed.is_empty() {
             on_change(ctx, &changed, &stamp, &mut watched, &mut out);
+            if changed.contains(&config_file) || changed.contains(&config_target) {
+                out.line(&WatchLine::ConfigChanged);
+            }
         }
         for l in lines {
             match command(ctx, &l, &mut watched) {

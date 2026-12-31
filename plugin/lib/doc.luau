@@ -1310,6 +1310,7 @@ function M.define()
 				notes = function(st: State)
 					return M.notes(st)
 				end,
+				sync_notes = sync_notes,
 				select = function(st: State, thread: string)
 					select(st, thread, true)
 					st.open[thread] = true

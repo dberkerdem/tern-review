@@ -31,6 +31,8 @@ export type Handlers = {
 	lsp_hover: ((state: any, title: string, contents: string, kind: string) -> ())?,
 	-- Opens a new-comment composer for the anchor; returns a problem message or nil.
 	comment: ((state: any, anchor: any) -> string?)?,
+	-- Reapply document highlights when colors change.
+	sync_notes: ((state: any) -> ())?,
 }
 
 type Entry = { rv: string?, state: any, h: Handlers }
@@ -63,6 +65,61 @@ function M.panes_of(rv: string): { number }
 	end
 	table.sort(out)
 	return out
+end
+
+-- ---------- settings shared with the window ----------
+
+local config_loading = false
+local config_again = false
+local config_warned = false
+local snapshot: { [string]: any } = {}
+
+local function publish_config(settings: { any })
+	-- Most Markdown opens see the same values. Skip the disk write and redraw.
+	local changed = false
+	for _, s in settings do
+		if snapshot[s.key] ~= s.value then
+			snapshot[s.key] = s.value
+			changed = true
+		end
+	end
+	if not changed then
+		return
+	end
+	tern.kv.set("config", snapshot)
+	for _, e in blocks do
+		local ok, problem = pcall(function()
+			if e.h.sync_notes then
+				e.h.sync_notes(e.state)
+			end
+			e.state.cx:render()
+		end)
+		if not ok then
+			tern.log.warn("tern-review: block update failed: " .. tostring(problem))
+		end
+	end
+end
+
+function M.refresh_config()
+	if config_loading then
+		config_again = true
+		return
+	end
+	config_loading = true
+	trv.run({ "config", "list" }, nil, function(out, err)
+		config_loading = false
+		if type(out) == "table" and type(out.settings) == "table" and #out.settings > 0 then
+			publish_config(out.settings)
+			config_warned = false
+		elseif not config_warned then
+			config_warned = true
+			tern.log.warn("tern-review: trv config list failed: " .. (if err then err.error else "invalid output"))
+		end
+		if config_again then
+			config_again = false
+			M.refresh_config()
+		end
+	end)
 end
 
 -- ---------- watcher ----------
@@ -127,6 +184,10 @@ local function on_line(line: string)
 	end
 	if v.kind == "watch-error" then
 		tern.log.warn("tern-review: watch error: " .. tostring(v.error))
+	end
+	if v.kind == "config-changed" then
+		M.refresh_config()
+		return
 	end
 	if type(rv) ~= "string" then
 		return

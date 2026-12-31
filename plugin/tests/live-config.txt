@@ -1,0 +1,55 @@
+# Color changes redraw an open block; routing changes apply on the next open.
+size 1280 800
+ready
+run ". ./env; hold_watch" done
+open-files .tern-review/rv_1.review
+run "sleep 1" done
+plugins expect "c1 · blocking"
+expect-node ".sf-t-error"
+tab 1
+# Change settings after spawn but before the watcher can observe writes.
+run "trv config set colors.blocking success; echo go > @T@/data/start; sleep 1" done
+tab 2
+expect-node ".sf-t-success"
+tab 1
+run "trv config set colors.blocking info; sleep 1" done
+tab 2
+expect-node ".sf-t-info"
+tab 1
+run "trv config set review.open_markdown true; sleep 1" done
+open-files crlf.md
+run "sleep 1" done
+plugins expect "Press C to comment"
+close
+tab 1
+# Malformed TOML fails both config and review lookup. Keep the last good
+# settings and log once across the watcher event and the Markdown open.
+run "warnings() { grep -c 'tern-review: trv config list failed' @T@/tern-shot.log || true; }; before=$(warnings)" done
+run "cp @T@/data/config.toml @T@/good; echo '[broken' > @T@/data/config.toml; sleep 1" done
+open-files crlf.md
+run "sleep 1" done
+plugins expect "Press C to comment"
+close
+tab 2
+key n
+expect-node ".sf-t-info"
+tab 1
+run "one_warning() { test $(warnings) -eq $((before + 1)); }; poll one_warning" done
+expect "PASS-42"
+run "mv @T@/good @T@/data/config.toml; trv config reset colors.blocking; trv config reset review.open_markdown; sleep 1" done
+tab 2
+expect-node ".sf-t-error"
+close
+tab 1
+# With no watcher, the first open refreshes settings for the second.
+run "poll unwatched" done
+expect "PASS-42"
+run "trv config set review.open_markdown true" done
+open-files crlf.md
+expect-node ".mde"
+close
+tab 1
+run "sleep 1" done
+open-files design.md
+run "sleep 1; trv config reset review.open_markdown" done
+plugins expect "c1 · blocking"

@@ -65,4 +65,5 @@ trap cleanup EXIT
 # Anything Tern or an agent put in the environment points at your own session.
 for v in $(compgen -e | grep -E '^(TERN_|PI_|OMP)' || true); do unset "$v"; done
 cd "$t"
-HOME="$t/home" SHELL="$shell" "$tern" plugin test "$plugin" "${scenarios[@]}" --out "${OUT:-$t/out}"
+HOME="$t/home" SHELL="$shell" TERN_CONFIG_DIR="$t/home/config" STENCIL_LOG_DIR="$t" \
+  "$tern" plugin test "$plugin" "${scenarios[@]}" --out "${OUT:-$t/out}"

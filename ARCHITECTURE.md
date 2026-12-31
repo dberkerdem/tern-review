@@ -130,6 +130,8 @@ Settings (plugin, `tern.kv`):
 - `cli_path`: default found once through the login shell's `PATH`, because Tern's daemon may not have `~/.cargo/bin` or `~/.local/bin`; a clear toast when the binary is missing.
 - `git` must be on the `PATH` Tern's daemon sees; a missing program produces a clear error naming it. Neither the plugin nor `trv` runs `tern`; scripts and agents open a review with `tern open <pointer>`.
 - Everything else (`store.path`, `review.severity`, `agent.default_command`, limits) is a `trv config` setting in `DATA/config.toml`, so the plugin and agents read one source.
+- The host reads `trv config list` into `tern.kv` at plugin load, on `config-changed`, and in the background on local Markdown opens. Requests during a read trigger one more read. A failed read keeps the last good settings and logs once until a read succeeds.
+- Close open reviews and reload the plugin after changing `store.path`. A running watcher stays attached to its original store.
 
 ### 2.2 CLI (`trv`)
 
@@ -165,7 +167,7 @@ No daemon, service, or cron (LIFE-2).
 | Process | Lifetime | Started by | Ends |
 |---|---|---|---|
 | `trv <command>` | Milliseconds | Plugin or agent | When the command finishes |
-| `trv watch` | While at least one review block is open | Host, in the first review block's `init` | Host closes its stdin in the last review block's `unmount`; Tern closes its stdin on plugin reload, turn-off, or quit |
+| `trv watch` | While at least one review block or native review subscription is open | Host, on the first subscription | Host closes stdin when the last subscription ends; Tern closes it on plugin reload, turn-off, or quit |
 
 ```mermaid
 stateDiagram-v2
@@ -201,7 +203,9 @@ sequenceDiagram
 
     Host->>Watch: spawn (first review block opens)
     Host->>Watch: stdin: watch rv_42 --since 118
-    Watch->>Watch: register folder watches, then catch up
+    Watch->>Watch: register config folders
+    Watch-->>Host: config-changed (read the settings now)
+    Watch->>Watch: register review folders, then catch up
     Watch-->>Host: events after 118
     loop while reviews are open
         FS-->>Watch: a watched path changed
@@ -218,6 +222,9 @@ What it watches. Always **parent folders**, filtered by path, because editors an
 | `DATA/reviews.stamp` (or next to `store.path`) | Any write to `reviews.db` | Read events newer than the last printed for watched reviews | `{"kind":"event","review":"rv_42","event":{...}}` per event |
 | Each reviewed file (`doc`) | Edits by the reviewer, an agent, or git | `trv review refresh RV` (same code, in-process) | Events from that refresh, then `{"kind":"doc-changed","review":"rv_42","file":"..."}` |
 | `<git-dir>/HEAD`, `<common-dir>/refs/**`, `<common-dir>/packed-refs` (`git`) | New commits, rebase, fetch, ref packing | `trv review refresh RV` (same code, in-process) | Events from that refresh, then `{"kind":"commits-changed","review":"rv_42"}` |
+| `config.toml` (`--config` / `TRV_CONFIG` or `DATA/config.toml`) | Initial read after registration, then `trv config set` or hand edits | Host re-reads `trv config list`; open reviews re-render on changes | `{"kind":"config-changed"}` |
+
+The first `config-changed` closes the gap between spawning `trv watch` and registering the folders. The watcher resolves a config symlink once, so a retargeted link or one dangling at startup needs a watcher restart to follow the new target.
 
 `<git-dir>` and `<common-dir>` come from `git rev-parse --git-dir --git-common-dir`, so linked worktrees work.
 
@@ -479,7 +486,7 @@ Rules:
 Picking the agent (TERN-7, TERN-10):
 1. **Pinned command** (`review.agent_command` is set via `--agent-command` or `trv review pin RV --command CMD`): check `cx.agents:list()` for a Tern agent pane running that `command`. If found, ask it with `cx.agents:try_ask`. Otherwise start it with `cx.agents:start({prompt, cwd = review.root, command = review.agent_command})`.
 2. **Not pinned**: `cx.agents:list()` gives `{pane, command, model, cwd, state, last_message}`; keep agents whose `cwd` is inside `review.root`; prefer the one this review used last (`tern.kv` key `rv_42`), then an `idle` one, then the lowest pane id.
-3. **None running**: `cx.agents:start({prompt, cwd = review.root, command = agent.default_command})` (from `config.toml`); an empty value means Tern's default agent.
+3. **None running**: `cx.agents:start({prompt, cwd = review.root, command = agent.default_command})` (from the live `config.toml` snapshot); an empty value means Tern's default agent.
 
 Prompt (built by the window from the claim answer):
 ```
@@ -589,9 +596,9 @@ What Tern gives a plugin today (checked in Tern's source): `cx.session:read(pane
 **`--reuse`**: `trv review create --doc F --reuse` returns the existing active review for the same files instead of making a second one, inside the same `BEGIN IMMEDIATE` transaction. Two quick ⌃⌥⌘C presses therefore give one review.
 
 **Opt-in: open Markdown in the review view** (TERN-16, `review.open_markdown`, default `false`):
-- When on, the window's `tern.route.open` returns a `review-doc` block decision for every local `*.md` file, with the file path as the block argument.
-- A route handler decides synchronously within 50 ms and cannot run `trv`. So the host reads the setting (`trv config get review.open_markdown`) when the plugin loads and stores it in `tern.kv`; the window reads `tern.kv`, which is synchronous and shared by both halves. A changed setting takes effect on the next plugin load (`tern plugin reload`), and `trv config set review.open_markdown ...` prints that as a note on stderr.
-- A Markdown file with no review opens in an "unreviewed" state: the document with no threads. Nothing is written until the first comment (DOC-10).
+- For a local `*.md` file, `tern.route.open` decides from `tern.kv` without waiting for the background refresh. When off, it returns `nil` so Tern handles the open normally. When on, the host looks up the existing review.
+- With no watcher, opening Markdown triggers the refresh. Back-to-back opens can use the old snapshot until that refresh finishes.
+- If no review is found or the lookup fails, the review block shows the document with no threads. Nothing is written until the first comment (DOC-10).
 - `o` opens the same file in Tern's editor with `cx:open(path, "beside")`. `cx:open` does not run route handlers, so this never loops back into the review view.
 
 ### 7.3b Comment, send, ask inside the review block (`review-doc`)
@@ -713,6 +720,7 @@ Colors come from Tern's highlight API (`cx.session:annotate`): a `tone` per note
 - The selected thread is shown by its card's outline, not by an extra mark in the text.
 - Card headers use the same tone for their label, so a card and its text match.
 - Users can change the tones in `config.toml` (`[colors]`, CLI.md section 5). Only Tern's tone names are accepted: `accent`, `info`, `success`, `warning`, `error`, `pending`, `neutral`, `muted`, `user`.
+- Color changes apply to open review blocks as soon as the host re-reads settings; they do not need a plugin reload.
 
 ### 8.2 Keys
 
