@@ -107,7 +107,7 @@ Each expanded file shares one frame across its header, document or diff, and ins
 | `review-git` block | Host: `tern.block.define` with `view` | Shows the combined branch diff by default, with segmented scope tabs (`All changes \| Working tree \| Commits`, plus Since last look). The Diff/View Options menu switches display modes. The CLI supplies the file list and diff hunks via `review show --combined`, `--working-tree`, or `--sha` (CLI.md section 8). |
 | Watcher manager | Host | Counts open review blocks in `init` and `unmount`; starts `trv watch` on the first, sends `watch` / `unwatch`, closes stdin after the last. |
 | CLI runner | Host | `tern.process.run` with no shell. Message bodies travel in stdin; a pinned command is a single argument to `--command`. Errors become toasts. |
-| Routes | Window | `tern.route.open` for `*.review` pointer files (section 7.1), and for `*.md` files only when `review.open_markdown` is on (section 7.3). `tern.route.link` for `tern-review://` links from review blocks (section 6). |
+| Routes | Window | `tern.route.open` for `*.review` pointer files (section 7.1), and for local `*.md` files (asking the host for the current setting, section 7.3). `tern.route.link` for `tern-review://` links from review blocks (section 6). |
 | Commands | Window | "Review: comment" (⌃⌥⌘C) and "Review: this file" (⌥⌘R), both on the focused file block (section 7.3). Palette: "Review: start code review" (`trv review create --reuse` in the focused pane's folder; asks for a base when `trv` has none), "Review: open..." (picker of reviews for the focused pane's checkout, from `trv review list`), "Review: pin agent...", "Review: close", "Review: copy thread reference". |
 | Overrides | Window | `open_file` (⌘P and ⌘O) in any review block (section 7.6). |
 | Agent asks & highlights | Window | Picks the agent and calls `cx.agents:ask` (section 6). Applies `review-doc` highlights with `cx.session:annotate`, handles highlight clicks (`annotation` event), and reads `cx.session:selection()` on `c` (section 7.3b). |
@@ -130,6 +130,7 @@ Settings (plugin, `tern.kv`):
 - `cli_path`: default found once through the login shell's `PATH`, because Tern's daemon may not have `~/.cargo/bin` or `~/.local/bin`; a clear toast when the binary is missing.
 - `git` must be on the `PATH` Tern's daemon sees; a missing program produces a clear error naming it. Neither the plugin nor `trv` runs `tern`; scripts and agents open a review with `tern open <pointer>`.
 - Everything else (`store.path`, `review.severity`, `agent.default_command`, limits) is a `trv config` setting in `DATA/config.toml`, so the plugin and agents read one source.
+- The host keeps a `tern.kv` snapshot of the settings the window reads. It loads it at startup, re-reads it when `trv watch` starts or prints `config-changed`, and re-reads it for each Markdown route request; a failed or malformed read keeps the last good snapshot and logs once. Open blocks re-render after a successful refresh, so color changes apply immediately; `review.open_markdown` applies to the next Markdown file opened; `agent.default_command` applies to the next ask.
 
 ### 2.2 CLI (`trv`)
 
@@ -165,7 +166,7 @@ No daemon, service, or cron (LIFE-2).
 | Process | Lifetime | Started by | Ends |
 |---|---|---|---|
 | `trv <command>` | Milliseconds | Plugin or agent | When the command finishes |
-| `trv watch` | While at least one review block is open | Host, in the first review block's `init` | Host closes its stdin in the last review block's `unmount`; Tern closes its stdin on plugin reload, turn-off, or quit |
+| `trv watch` | While at least one review block or native review subscription is open | Host, in the first block's `init` or native subscription | Host closes its stdin in the last block's `unmount`; Tern closes its stdin on plugin reload, turn-off, or quit |
 
 ```mermaid
 stateDiagram-v2
@@ -218,6 +219,7 @@ What it watches. Always **parent folders**, filtered by path, because editors an
 | `DATA/reviews.stamp` (or next to `store.path`) | Any write to `reviews.db` | Read events newer than the last printed for watched reviews | `{"kind":"event","review":"rv_42","event":{...}}` per event |
 | Each reviewed file (`doc`) | Edits by the reviewer, an agent, or git | `trv review refresh RV` (same code, in-process) | Events from that refresh, then `{"kind":"doc-changed","review":"rv_42","file":"..."}` |
 | `<git-dir>/HEAD`, `<common-dir>/refs/**`, `<common-dir>/packed-refs` (`git`) | New commits, rebase, fetch, ref packing | `trv review refresh RV` (same code, in-process) | Events from that refresh, then `{"kind":"commits-changed","review":"rv_42"}` |
+| `config.toml` (`--config` / `TRV_CONFIG` or `DATA/config.toml`) | Settings changed by `trv config set` or hand edits | Host re-reads `trv config list`; open reviews re-render | `{"kind":"config-changed"}` |
 
 `<git-dir>` and `<common-dir>` come from `git rev-parse --git-dir --git-common-dir`, so linked worktrees work.
 
@@ -479,7 +481,7 @@ Rules:
 Picking the agent (TERN-7, TERN-10):
 1. **Pinned command** (`review.agent_command` is set via `--agent-command` or `trv review pin RV --command CMD`): check `cx.agents:list()` for a Tern agent pane running that `command`. If found, ask it with `cx.agents:try_ask`. Otherwise start it with `cx.agents:start({prompt, cwd = review.root, command = review.agent_command})`.
 2. **Not pinned**: `cx.agents:list()` gives `{pane, command, model, cwd, state, last_message}`; keep agents whose `cwd` is inside `review.root`; prefer the one this review used last (`tern.kv` key `rv_42`), then an `idle` one, then the lowest pane id.
-3. **None running**: `cx.agents:start({prompt, cwd = review.root, command = agent.default_command})` (from `config.toml`); an empty value means Tern's default agent.
+3. **None running**: `cx.agents:start({prompt, cwd = review.root, command = agent.default_command})` (from the live `config.toml` snapshot); an empty value means Tern's default agent.
 
 Prompt (built by the window from the claim answer):
 ```
@@ -589,8 +591,8 @@ What Tern gives a plugin today (checked in Tern's source): `cx.session:read(pane
 **`--reuse`**: `trv review create --doc F --reuse` returns the existing active review for the same files instead of making a second one, inside the same `BEGIN IMMEDIATE` transaction. Two quick ⌃⌥⌘C presses therefore give one review.
 
 **Opt-in: open Markdown in the review view** (TERN-16, `review.open_markdown`, default `false`):
-- When on, the window's `tern.route.open` returns a `review-doc` block decision for every local `*.md` file, with the file path as the block argument.
-- A route handler decides synchronously within 50 ms and cannot run `trv`. So the host reads the setting (`trv config get review.open_markdown`) when the plugin loads and stores it in `tern.kv`; the window reads `tern.kv`, which is synchronous and shared by both halves. A changed setting takes effect on the next plugin load (`tern plugin reload`), and `trv config set review.open_markdown ...` prints that as a note on stderr.
+- The window's `tern.route.open` asks the host about every local `*.md` file. The host re-reads the settings, then replies with the current `review.open_markdown` value and the existing review pointer, if any.
+- A route handler decides synchronously within 50 ms and cannot run `trv`, so the host answers the route request asynchronously and opens either a `review-doc` block or the built-in Tern editor (`cx.docs:open`). A changed `review.open_markdown` therefore applies to the next Markdown file opened, without reloading the plugin.
 - A Markdown file with no review opens in an "unreviewed" state: the document with no threads. Nothing is written until the first comment (DOC-10).
 - `o` opens the same file in Tern's editor with `cx:open(path, "beside")`. `cx:open` does not run route handlers, so this never loops back into the review view.
 
@@ -713,6 +715,7 @@ Colors come from Tern's highlight API (`cx.session:annotate`): a `tone` per note
 - The selected thread is shown by its card's outline, not by an extra mark in the text.
 - Card headers use the same tone for their label, so a card and its text match.
 - Users can change the tones in `config.toml` (`[colors]`, CLI.md section 5). Only Tern's tone names are accepted: `accent`, `info`, `success`, `warning`, `error`, `pending`, `neutral`, `muted`, `user`.
+- Color changes apply to open review blocks as soon as the host re-reads settings; they do not need a plugin reload.
 
 ### 8.2 Keys
 

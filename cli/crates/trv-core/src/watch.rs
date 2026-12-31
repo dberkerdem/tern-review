@@ -78,6 +78,7 @@ pub fn run<R: BufRead + Send + 'static, W: Write>(ctx: &mut Ctx, input: R, outpu
     spawn_reader(input, tx);
 
     let stamp = key(ctx.store.stamp_path());
+    let config_file = key(&ctx.config.file);
     // Registered again on every `watch` line: a folder deleted and created
     // again (a branch switch, a re-cloned checkout) loses its OS watch.
     let add_dir = |w: &mut notify::RecommendedWatcher, d: &Path, recursive: bool| {
@@ -89,6 +90,9 @@ pub fn run<R: BufRead + Send + 'static, W: Write>(ctx: &mut Ctx, input: R, outpu
         }
     };
     if let Some(dir) = stamp.parent() {
+        add_dir(&mut watcher, dir, false);
+    }
+    if let Some(dir) = config_file.parent() {
         add_dir(&mut watcher, dir, false);
     }
 
@@ -127,7 +131,7 @@ pub fn run<R: BufRead + Send + 'static, W: Write>(ctx: &mut Ctx, input: R, outpu
             }
         }
         if !changed.is_empty() {
-            on_change(ctx, &changed, &stamp, &mut watched, &mut out);
+            on_change(ctx, &changed, &stamp, &config_file, &mut watched, &mut out);
         }
         for l in lines {
             match command(ctx, &l, &mut watched) {
@@ -218,7 +222,7 @@ fn command(ctx: &mut Ctx, line: &str, watched: &mut BTreeMap<i64, Watched>) -> R
     }
 }
 
-fn on_change<W: Write>(ctx: &mut Ctx, changed: &HashSet<PathBuf>, stamp: &Path, watched: &mut BTreeMap<i64, Watched>, out: &mut Out<W>) {
+fn on_change<W: Write>(ctx: &mut Ctx, changed: &HashSet<PathBuf>, stamp: &Path, config_file: &Path, watched: &mut BTreeMap<i64, Watched>, out: &mut Out<W>) {
     let ids: Vec<i64> = watched.keys().copied().collect();
     for id in ids {
         let Some(w) = watched.get(&id) else { continue };
@@ -255,6 +259,9 @@ fn on_change<W: Write>(ctx: &mut Ctx, changed: &HashSet<PathBuf>, stamp: &Path, 
         for id in ids {
             flush(ctx, id, watched, out);
         }
+    }
+    if changed.contains(config_file) {
+        out.line(&WatchLine::ConfigChanged);
     }
 }
 

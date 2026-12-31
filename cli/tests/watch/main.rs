@@ -87,6 +87,17 @@ fn rename_on_save_gives_one_doc_changed() {
 }
 
 #[test]
+fn config_changes_are_reported_without_a_watched_review() {
+    let env = Env::new();
+    let w = env.watch();
+    std::thread::sleep(Duration::from_millis(200));
+    env.trv(&["config", "set", "colors.blocking", "success"]).ok();
+    let (line, _) = w.wait_for(Duration::from_secs(5), |v| v["kind"] == "config-changed");
+    assert_eq!(kind(&line), "config-changed");
+    assert!(w.drain(Duration::from_millis(300)).is_empty());
+}
+
+#[test]
 fn closing_stdin_exits_within_a_second() {
     let env = Env::new();
     let mut w = env.watch();

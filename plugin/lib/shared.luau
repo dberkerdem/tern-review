@@ -31,6 +31,8 @@ export type Handlers = {
 	lsp_hover: ((state: any, title: string, contents: string, kind: string) -> ())?,
 	-- Opens a new-comment composer for the anchor; returns a problem message or nil.
 	comment: ((state: any, anchor: any) -> string?)?,
+	-- Settings that a block renders changed.
+	config_changed: ((state: any) -> ())?,
 }
 
 type Entry = { rv: string?, state: any, h: Handlers }
@@ -68,6 +70,7 @@ end
 -- ---------- watcher ----------
 
 local watcher: Child? = nil
+local config_handler: (() -> ())? = nil
 local counts: { [string]: number } = {}
 local cursors: { [string]: number } = {}
 -- A window waits for the next write to any review in its native pane.
@@ -127,6 +130,17 @@ local function on_line(line: string)
 	end
 	if v.kind == "watch-error" then
 		tern.log.warn("tern-review: watch error: " .. tostring(v.error))
+	end
+	if v.kind == "config-changed" then
+		if config_handler then
+			local okc, err = pcall(function()
+				config_handler()
+			end)
+			if not okc then
+				tern.log.warn("tern-review: config refresh failed: " .. tostring(err))
+			end
+		end
+		return
 	end
 	if type(rv) ~= "string" then
 		return
@@ -195,6 +209,9 @@ start_watcher = function()
 		if n > 0 then
 			send(string.format("watch %s --since %d", rv, cursors[rv] or 0))
 		end
+	end
+	if config_handler then
+		pcall(config_handler)
 	end
 end
 
@@ -286,6 +303,7 @@ function M.unregister(pane: number)
 end
 
 function M.stop_watcher()
+	config_handler = nil
 	if watcher then
 		local w = watcher :: Child
 		watcher = nil
@@ -297,6 +315,38 @@ end
 
 function M.watcher_running(): boolean
 	return watcher ~= nil
+end
+
+-- Refreshes settings when the watcher starts and when config.toml changes.
+function M.set_config_changed(on_changed: () -> ())
+	config_handler = on_changed
+end
+
+function M.restart_watcher()
+	if not watcher then
+		return
+	end
+	local w = watcher :: Child
+	watcher = nil
+	pcall(function()
+		w:close_stdin()
+	end)
+	start_watcher()
+end
+
+function M.rerender_config()
+	for _, e in blocks do
+		local ok, err = pcall(function()
+			if e.h.config_changed then
+				e.h.config_changed(e.state)
+			else
+				e.state.cx:render()
+			end
+		end)
+		if not ok then
+			tern.log.warn("tern-review: config re-render failed: " .. tostring(err))
+		end
+	end
 end
 
 -- ---------- rounds an agent is working on ----------
