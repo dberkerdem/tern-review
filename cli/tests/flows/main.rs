@@ -487,6 +487,52 @@ fn refresh_save_between_working_reads_keeps_the_anchor_and_diff_together() {
     }
 }
 
+fn check_working_scopes(env: &Env, rv: &str) {
+    for scope in [
+        &[][..],
+        &["--working-tree"],
+        &["--working-tree", "--file", "work.txt"],
+        &["--working-tree", "--full-file"],
+        &["--working-tree", "--file", "work.txt", "--full-file"],
+    ] {
+        let mut args = vec!["review", "show", rv];
+        args.extend_from_slice(scope);
+        let plain = env.trv(&args).ok();
+        args.push("--refresh");
+        assert_eq!(env.trv(&args).ok(), plain, "scope {scope:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn refresh_keeps_both_records_of_a_working_tree_type_change() {
+    let env = Env::new();
+    let (repo, rv, _) = full_file_repo(&env);
+    env.trv(&["thread", "add", &rv, "--working-tree", "--file", "work.txt", "--side", "new", "--lines", "30-30", "--body", "note"]).ok();
+    let work = repo.join("work.txt");
+    std::fs::remove_file(&work).unwrap();
+    std::os::unix::fs::symlink("new.txt", &work).unwrap();
+    env.trv(&["review", "refresh", &rv]).ok();
+    let shown = env.trv(&["review", "show", &rv, "--working-tree", "--file", "work.txt", "--refresh"]).ok();
+    assert_eq!(shown["threads"][0]["outdated"], true);
+    assert_eq!(shown["working_diff"][0]["status"], "deleted");
+    assert_eq!(shown["working_diff"][1]["status"], "added");
+    check_working_scopes(&env, &rv);
+}
+
+#[test]
+fn refresh_resolves_a_rename_before_filtering_the_old_path() {
+    let env = Env::new();
+    let (repo, rv, _) = full_file_repo(&env);
+    for side in ["new", "old"] {
+        env.trv(&["thread", "add", &rv, "--working-tree", "--file", "work.txt", "--side", side, "--lines", "30-30", "--body", "note"]).ok();
+    }
+    env.git(&repo, &["mv", "work.txt", "zafter.txt"]);
+    std::fs::write(repo.join("work.txt"), "replacement\n").unwrap();
+    env.trv(&["review", "refresh", &rv]).ok();
+    check_working_scopes(&env, &rv);
+}
+
 #[cfg(unix)]
 #[test]
 fn refresh_full_file_limits_the_read_to_both_names_of_a_rename() {
