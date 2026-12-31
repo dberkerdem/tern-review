@@ -9,116 +9,14 @@ local shared = require("./lib/shared")
 local overlay = require("./lib/overlay")
 local git_comment = require("./lib/git_comment")
 
--- Snapshot of the settings the window half reads (colors, open_markdown).
--- It starts at load, refreshes when the watcher starts or config.toml changes,
--- and is re-read when a Markdown route asks whether to open in the review view.
-local stamp: string? = nil
-local config_warned = false
-local config_loading = false
-local config_again = false
-local config_waiters: { (any) -> () } = {}
-
-local function warn_config(message: string)
-	if not config_warned then
-		config_warned = true
-		tern.log.warn("tern-review: " .. message)
-	end
-end
-
-local function config_snapshot(out: any): { [string]: any }?
-	if type(out) ~= "table" or type(out.settings) ~= "table" or #out.settings == 0 then
-		return nil
-	end
-	local snap: { [string]: any } = {}
-	for _, s in out.settings do
-		if type(s) ~= "table" or type(s.key) ~= "string" or s.key == "" then
-			return nil
-		end
-		snap[s.key] = s.value
-	end
-	return snap
-end
-
-local function current_config(): any
-	local ok, snap = pcall(tern.kv.get, "config")
-	return if ok and type(snap) == "table" then snap else {}
-end
-
-local function load_config(done: ((any) -> ())?)
-	if done then
-		table.insert(config_waiters, done)
-	end
-	if config_loading then
-		config_again = true
-		return
-	end
-	config_loading = true
-	local function finish()
-		config_loading = false
-		if config_again then
-			config_again = false
-			load_config()
-			return
-		end
-		local snap = current_config()
-		local waiters = config_waiters
-		config_waiters = {}
-		for _, cb in waiters do
-			local okc, err = pcall(function()
-				cb(snap)
-			end)
-			if not okc then
-				tern.log.warn("tern-review: config waiter failed: " .. tostring(err))
-			end
-		end
-	end
-	trv.run({ "config", "list" }, nil, function(out, err)
-		if err or not out then
-			warn_config("trv config list failed: " .. tostring(if err and err.error then err.error else "invalid output"))
-			finish()
-			return
-		end
-		local snap = config_snapshot(out)
-		if not snap then
-			warn_config("trv config list failed: malformed output")
-			finish()
-			return
-		end
-		config_warned = false
-		local ok_old, old = pcall(tern.kv.get, "config")
-		local had_old = ok_old and type(old) == "table"
-		if not had_old then
-			old = {}
-		end
-		local old_path = if had_old and type(old["store.path"]) == "string" then old["store.path"] else nil
-		local new_path = if type(snap["store.path"]) == "string" then snap["store.path"] else nil
-		tern.kv.set("config", snap)
-		local path = if type(out.path) == "string" then out.path else nil
-		local raw: string? = nil
-		if path then
-			local ok_read, text = pcall(tern.fs.read, path, 1024 * 1024)
-			if ok_read then
-				raw = text
-			end
-		end
-		tern.kv.set("config_file", { path = path, raw = raw })
-		if had_old and old_path ~= new_path then
-			stamp = nil
-			shared.restart_watcher()
-		end
-		shared.rerender_config()
-		finish()
-	end)
-end
-
-shared.set_config_changed(load_config)
-load_config()
+shared.refresh_config()
 
 doc.define()
 git.define()
 
 -- Keep Git and JSON work off the window thread. Read each matching review
 -- once, not once per file, and send back just the bounded annotation set.
+local stamp: string? = nil
 local function native_threads(ev: HostMessage, data: any)
 	if not stamp then
 		trv.run({ "config", "path" }, nil, function(out, err)
@@ -188,30 +86,9 @@ end
 tern.on("message", function(ev, cx): any
 	local data = ev.data
 	local op = data and data.op
-	if op == "open_markdown" then
-		local path = data.path
-		if type(path) ~= "string" then
-			ev:reply({ error = "missing path" })
-			return nil
-		end
-		load_config(function(snap)
-			if snap["review.open_markdown"] ~= true then
-				ev:reply(({ open_markdown = false } :: any))
-				return
-			end
-			trv.run({ "review", "list", "--file", path }, nil, function(out, err)
-				if err or not out then
-					ev:reply(({ error = if err then err.error else "Invalid review list" } :: any))
-					return
-				end
-				local r = out.reviews[1]
-				ev:reply(({
-					open_markdown = true,
-					pointer = if r then r.pointer else tern.json.null,
-				} :: any))
-			end)
-		end)
-		return nil
+	if op == "refresh_config" then
+		shared.refresh_config()
+		return true
 	end
 	if op == "native" then
 		native_threads(ev, data)

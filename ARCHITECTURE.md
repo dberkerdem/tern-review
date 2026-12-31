@@ -107,7 +107,7 @@ Each expanded file shares one frame across its header, document or diff, and ins
 | `review-git` block | Host: `tern.block.define` with `view` | Shows the combined branch diff by default, with segmented scope tabs (`All changes \| Working tree \| Commits`, plus Since last look). The Diff/View Options menu switches display modes. The CLI supplies the file list and diff hunks via `review show --combined`, `--working-tree`, or `--sha` (CLI.md section 8). |
 | Watcher manager | Host | Counts open review blocks in `init` and `unmount`; starts `trv watch` on the first, sends `watch` / `unwatch`, closes stdin after the last. |
 | CLI runner | Host | `tern.process.run` with no shell. Message bodies travel in stdin; a pinned command is a single argument to `--command`. Errors become toasts. |
-| Routes | Window | `tern.route.open` for `*.review` pointer files (section 7.1), and for local `*.md` files (asking the host for the current setting, section 7.3). `tern.route.link` for `tern-review://` links from review blocks (section 6). |
+| Routes | Window | `tern.route.open` for `*.review` pointer files (section 7.1), and for `*.md` files only when `review.open_markdown` is on (section 7.3). `tern.route.link` for `tern-review://` links from review blocks (section 6). |
 | Commands | Window | "Review: comment" (⌃⌥⌘C) and "Review: this file" (⌥⌘R), both on the focused file block (section 7.3). Palette: "Review: start code review" (`trv review create --reuse` in the focused pane's folder; asks for a base when `trv` has none), "Review: open..." (picker of reviews for the focused pane's checkout, from `trv review list`), "Review: pin agent...", "Review: close", "Review: copy thread reference". |
 | Overrides | Window | `open_file` (⌘P and ⌘O) in any review block (section 7.6). |
 | Agent asks & highlights | Window | Picks the agent and calls `cx.agents:ask` (section 6). Applies `review-doc` highlights with `cx.session:annotate`, handles highlight clicks (`annotation` event), and reads `cx.session:selection()` on `c` (section 7.3b). |
@@ -130,7 +130,8 @@ Settings (plugin, `tern.kv`):
 - `cli_path`: default found once through the login shell's `PATH`, because Tern's daemon may not have `~/.cargo/bin` or `~/.local/bin`; a clear toast when the binary is missing.
 - `git` must be on the `PATH` Tern's daemon sees; a missing program produces a clear error naming it. Neither the plugin nor `trv` runs `tern`; scripts and agents open a review with `tern open <pointer>`.
 - Everything else (`store.path`, `review.severity`, `agent.default_command`, limits) is a `trv config` setting in `DATA/config.toml`, so the plugin and agents read one source.
-- The host keeps a `tern.kv` snapshot of the settings the window reads. It loads it at startup, re-reads it when `trv watch` starts or prints `config-changed`, and re-reads it for each Markdown route request; a failed or malformed read keeps the last good snapshot and logs once. Open blocks re-render after a successful refresh, so color changes apply immediately; `review.open_markdown` applies to the next Markdown file opened; `agent.default_command` applies to the next ask.
+- The host reads `trv config list` into `tern.kv` at startup, when `trv watch` starts or prints `config-changed`, and in the background on local Markdown opens. Requests during a read trigger one more read. A failed read keeps the last good settings and logs once until a read succeeds.
+- Close open reviews and reload the plugin after changing `store.path`. A running watcher stays attached to its original store.
 
 ### 2.2 CLI (`trv`)
 
@@ -166,7 +167,7 @@ No daemon, service, or cron (LIFE-2).
 | Process | Lifetime | Started by | Ends |
 |---|---|---|---|
 | `trv <command>` | Milliseconds | Plugin or agent | When the command finishes |
-| `trv watch` | While at least one review block or native review subscription is open | Host, in the first block's `init` or native subscription | Host closes its stdin in the last block's `unmount`; Tern closes its stdin on plugin reload, turn-off, or quit |
+| `trv watch` | While at least one review block or native review subscription is open | Host, on the first subscription | Host closes stdin when the last subscription ends; Tern closes it on plugin reload, turn-off, or quit |
 
 ```mermaid
 stateDiagram-v2
@@ -591,9 +592,9 @@ What Tern gives a plugin today (checked in Tern's source): `cx.session:read(pane
 **`--reuse`**: `trv review create --doc F --reuse` returns the existing active review for the same files instead of making a second one, inside the same `BEGIN IMMEDIATE` transaction. Two quick ⌃⌥⌘C presses therefore give one review.
 
 **Opt-in: open Markdown in the review view** (TERN-16, `review.open_markdown`, default `false`):
-- The window's `tern.route.open` asks the host about every local `*.md` file. The host re-reads the settings, then replies with the current `review.open_markdown` value and the existing review pointer, if any.
-- A route handler decides synchronously within 50 ms and cannot run `trv`, so the host answers the route request asynchronously and opens either a `review-doc` block or the built-in Tern editor (`cx.docs:open`). A changed `review.open_markdown` therefore applies to the next Markdown file opened, without reloading the plugin.
-- A Markdown file with no review opens in an "unreviewed" state: the document with no threads. Nothing is written until the first comment (DOC-10).
+- For a local `*.md` file, `tern.route.open` decides from `tern.kv` without waiting for the background refresh. When off, it returns `nil` so Tern handles the open normally. When on, the host looks up the existing review.
+- With no watcher, the first Markdown open after a change can use the old setting; the next open uses the refreshed snapshot.
+- If no review is found or the lookup fails, the review block shows the document with no threads. Nothing is written until the first comment (DOC-10).
 - `o` opens the same file in Tern's editor with `cx:open(path, "beside")`. `cx:open` does not run route handlers, so this never loops back into the review view.
 
 ### 7.3b Comment, send, ask inside the review block (`review-doc`)

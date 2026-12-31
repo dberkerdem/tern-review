@@ -99,41 +99,6 @@ end
 native.start(open_pointer)
 
 -- Open requests name the host; file reads return its numeric slot.
-local function route_how(h: any): any
-	if h == "below" or h == "beside" or h == "glimpse" or h == "over"
-		or h == "preview" or h == "replace" or h == "split" or h == "tab" then
-		return h
-	end
-	return nil
-end
-
-local function config_file_changed(): boolean
-	local ok, meta = pcall(tern.kv.get, "config_file")
-	if not ok or type(meta) ~= "table" then
-		return true
-	end
-	local path = meta.path
-	if type(path) ~= "string" then
-		return false
-	end
-	local ok_read, text = pcall(tern.fs.read, path, 1024 * 1024)
-	if ok_read then
-		return text ~= meta.raw
-	end
-	-- A missing config file means defaults; no need to ask the host when the
-	-- snapshot already says off (which is the only way a deleted file can end).
-	return config()["review.open_markdown"] == true
-end
-
-local function open_editor(cx: WindowCx, path: string, line: number?, how: any)
-	local ok = pcall(function()
-		cx.docs:open(path, { how = how, line = line })
-	end)
-	if not ok then
-		cx:open(path, how)
-	end
-end
-
 local function is_local(cx: WindowCx, host: (string | number)?): boolean
 	for _, h in cx.hosts:list() do
 		if h.kind == "local" then
@@ -163,40 +128,23 @@ tern.route.open(function(req, cx)
 	end
 	if req.origin ~= "carly" and string.lower(string.sub(req.path, -3)) == ".md"
 		and is_local(cx, req.host) then
+		local enabled = config()["review.open_markdown"] == true
+		send(cx, { op = "refresh_config" })
+		if not enabled then
+			return nil
+		end
 		local path = req.path
-		local line = req.line
-		local how = route_how(req.how)
-		if config_file_changed() then
-			send(cx, { op = "open_markdown", path = path }):next(function(answer, err, cx2)
-				if not cx2 then
-					return
-				end
-				if not err and answer and answer.open_markdown == true then
-					if answer.pointer then
-						open_pointer(cx2, answer.pointer)
-					else
-						cx2:new_block(DOC_KIND, { "new:" .. path }, "default")
-					end
-				else
-					open_editor(cx2, path, line, how)
-				end
-			end)
-			return { handled = true }
-		end
-		if config()["review.open_markdown"] == true then
-			send(cx, { op = "find_review", path = path }):next(function(answer, err, cx2)
-				if not cx2 then
-					return
-				end
-				if not err and answer and answer.pointer then
-					open_pointer(cx2, answer.pointer)
-				else
-					cx2:new_block(DOC_KIND, { "new:" .. path }, "default")
-				end
-			end)
-			return { handled = true }
-		end
-		return nil
+		send(cx, { op = "find_review", path = path }):next(function(answer, err, cx2)
+			if not cx2 then
+				return
+			end
+			if not err and answer and answer.pointer then
+				open_pointer(cx2, answer.pointer)
+			else
+				cx2:new_block(DOC_KIND, { "new:" .. path }, "default")
+			end
+		end)
+		return { handled = true }
 	end
 	return nil
 end)

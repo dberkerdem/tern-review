@@ -103,11 +103,12 @@ In Tern 1.0.8 and later, **Review changes** shows the latest message of each mat
 - Annotate a local Markdown file right after opening it in Tern: select text (or not) and press **⌃⌥⌘C**. The first comment creates the review; just reading writes nothing. The two file shortcuts only apply in file blocks. Remote files stay in Tern's editor.
 - Comment from Tern's own Git view: in **Review changes**, right-click picked lines and choose **Comment in tern-review**, or focus the review block and press **⌃⌥⌘C**. The matching review opens with a new-comment composer showing the exact file, side, line span and quoted text; nothing is saved until Enter. On success, Tern's Review changes overlay closes to reveal and focus the composer; a refusal leaves the overlay and picked lines untouched. Tern does not report gaps in picked lines, so a split pick becomes the whole span from the first to the last picked line. Staged and range views, ambiguous reviews and changed diffs are refused.
 - **⌥⌘R** ("Review this file") opens the inline review beside the file, creating it if needed.
-- Want every Markdown file to open in the review view? `trv config set review.open_markdown true` (off by default; the next Markdown file opened follows it without a reload). Press `o` there to get Tern's editor.
+- Want every Markdown file to open in the review view? `trv config set review.open_markdown true` (off by default). Press `o` there to get Tern's editor.
+- Open reviews pick up color and Markdown settings without a reload. With no review open, the first Markdown file after a change may use the old setting while the plugin refreshes it for the next file.
 
 ### Where reviews live
 
-- All reviews of all checkouts live in one central SQLite database, `reviews.db`, inside Tern's per-plugin data folder (macOS: `~/Library/Application Support/Tern/plugin-data/tern-review/`). Move it with `store.path` in `config.toml`.
+- All reviews of all checkouts live in one central SQLite database, `reviews.db`, inside Tern's per-plugin data folder (macOS: `~/Library/Application Support/Tern/plugin-data/tern-review/`). Move it with `store.path` in `config.toml`. Close open reviews and reload the plugin after changing `store.path`.
 - Each checkout keeps only a tiny pointer file `<repo>/.tern-review/rv_42.review` (`{"v":1,"id":42}`), hidden from git via `info/exclude`, so `tern open` places the block in the repo and ⇧⌘F searches it.
 - Documents outside git work too. Their pointer files live in `DATA/docs/`; nothing is written next to the document. `trv config set docs.outside_git false` turns this off.
 - Deleting a worktree leaves its reviews in `reviews.db`; reads mark them `"orphaned": true`.
