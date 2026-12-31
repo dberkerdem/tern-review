@@ -7,6 +7,7 @@ local M = {}
 type State = {
 	pane: number, repo: string, source: GitReviewSource, generation: number,
 	timer: TimerHandle?, result: any, backoff: number?,
+	old: boolean?,
 }
 local panes: { [number]: State } = {}
 
@@ -80,7 +81,13 @@ local function watch(cx: WindowCx, s: State, generation: number, result: any)
 		end)
 end
 
-local function replace(cx: WindowCx, s: State, generation: number, result: any)
+local function replace(cx: WindowCx, s: State, generation: number, result: any, usedStatus: boolean?)
+	if usedStatus == false and result.has_old then
+		s.old = true
+		clear(cx, s)
+		refresh(cx, s)
+		return
+	end
 	local ok, applied = pcall(function()
 		return cx.git:annotate(s.pane, { repo = s.repo, source = s.source, notes = result.notes, files = result.files })
 	end)
@@ -88,6 +95,7 @@ local function replace(cx: WindowCx, s: State, generation: number, result: any)
 		tern.log.warn("tern-review: " .. tostring(applied))
 	elseif applied then
 		s.result = result
+		s.old = result.has_old == true
 		if result.overflow then
 			cx:toast("info", "Only the first 256 notes and 512 file badges fit", "Open the full review for all threads")
 		end
@@ -96,7 +104,7 @@ local function replace(cx: WindowCx, s: State, generation: number, result: any)
 	watch(cx, s, generation, result)
 end
 
-local function read(cx: WindowCx, s: State, generation: number, blocked: { [string]: boolean }?, tip: string?, base: string?)
+local function read(cx: WindowCx, s: State, generation: number, blocked: { [string]: boolean }?, tip: string?, base: string?, usedStatus: boolean?)
 	cx.hosts:send("local", { op = "native", repo = s.repo, source = s.source, blocked = blocked, tip = tip }, { timeout_ms = 60000 })
 		:next(function(result, err, nextCx)
 			if not nextCx or not current(nextCx, s, generation) then
@@ -112,7 +120,7 @@ local function read(cx: WindowCx, s: State, generation: number, blocked: { [stri
 				return
 			end
 			if not tip or #result.notes == 0 then
-				replace(nextCx, s, generation, result)
+				replace(nextCx, s, generation, result, usedStatus)
 				return
 			end
 			-- A ref can move while trv reads the diff. Check both ends again
@@ -128,7 +136,7 @@ local function read(cx: WindowCx, s: State, generation: number, blocked: { [stri
 					return
 				end
 				result.tip, result.base = tip, base
-				replace(fresh, s, generation, result)
+				replace(fresh, s, generation, result, usedStatus)
 			end)
 		end)
 end
@@ -163,12 +171,16 @@ refresh = function(cx: WindowCx, s: State, gitChanged: boolean?)
 				if err then
 					retry(s, generation)
 				elseif tip then
-					read(fresh, s, generation, nil, tip, base)
+					read(fresh, s, generation, nil, tip, base, true)
 				end
 			end)
 			return
 		elseif s.source.kind ~= "worktree" then
-			read(nextCx, s, generation, nil, nil, nil)
+			read(nextCx, s, generation, nil, nil, nil, true)
+			return
+		end
+		if s.old == false then
+			read(nextCx, s, generation, nil, nil, nil, false)
 			return
 		end
 		-- trv compares HEAD to disk; the native unstaged old side is the
@@ -190,7 +202,7 @@ refresh = function(cx: WindowCx, s: State, gitChanged: boolean?)
 					end
 				end
 			end
-			read(fresh, s, generation, blocked, nil, nil)
+			read(fresh, s, generation, blocked, nil, nil, true)
 		end)
 	end)
 end

@@ -111,6 +111,103 @@ fn commits(env: &Env, rv: &str) -> Vec<Value> {
 }
 
 #[test]
+fn show_refresh_matches_plain_show_across_scopes() {
+    let env = Env::new();
+    let (repo, rv) = code_repo(&env);
+    std::fs::write(repo.join("work.txt"), "work\n").unwrap();
+    std::fs::write(repo.join("staged.txt"), "staged\n").unwrap();
+    env.git(&repo, &["add", "staged.txt"]);
+    std::fs::write(repo.join("src/lib.rs"), "fn a() {}\nfn b() { todo!() }\nfn c() {}\nfn d() {}\n// work\n").unwrap();
+    let sha = commits(&env, &rv)[1]["sha"].as_str().unwrap()[..7].to_string();
+    let scopes: Vec<Vec<String>> = vec![
+        vec![],
+        vec!["--combined".into()],
+        vec!["--sha".into(), sha],
+        vec!["--working-tree".into()],
+        vec!["--working-tree".into(), "--full-file".into()],
+    ];
+    for scope in scopes {
+        let mut args = vec!["review", "show", &rv];
+        args.extend(scope.iter().map(String::as_str));
+        env.trv(&["review", "refresh", &rv]).ok();
+        let plain = env.trv(&args).ok();
+        args.push("--refresh");
+        let refreshed = env.trv(&args).ok();
+        assert_eq!(plain, refreshed, "scope {scope:?}");
+    }
+}
+
+#[cfg(unix)]
+fn git_on_path() -> std::path::PathBuf {
+    std::env::var("PATH")
+        .unwrap_or_default()
+        .split(':')
+        .map(|dir| std::path::Path::new(dir).join("git"))
+        .find(|path| path.is_file())
+        .expect("git on PATH")
+}
+
+#[cfg(unix)]
+fn trigger_during_refresh_log(env: &mut Env, repo: &std::path::Path, kind: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = env.root().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let marker = env.root().join("triggered");
+    let real = git_on_path();
+    let mutation = match kind {
+        "commit" => format!(
+            "cd '{}' && printf 'late\\n' > late.txt && '{}' add late.txt && '{}' -c user.name=t -c user.email=t@example.com commit -qm late",
+            repo.display(), real.display(), real.display()
+        ),
+        "checkout" => format!("cd '{}' && '{}' checkout -q other", repo.display(), real.display()),
+        other => panic!("unknown trigger {other}"),
+    };
+    let script = bin.join("git");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\n'{}' \"$@\"\nrc=$?\nif [ \"$rc\" -eq 0 ] && [ ! -f '{}' ]; then\n  case \" $* \" in\n    *\" log \"*)\n      case \" $* \" in\n        *--reverse*)\n          touch '{}'\n          {}\n          ;;\n      esac\n      ;;\n  esac\nfi\nexit $rc\n",
+            real.display(), marker.display(), marker.display(), mutation
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    env.extra_env.push(("PATH".into(), format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default())));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_commit_during_refresh_uses_one_snapshot() {
+    let mut env = Env::new();
+    let (repo, rv) = code_repo(&env);
+    trigger_during_refresh_log(&mut env, &repo, "commit");
+    let s = env.trv(&["review", "show", &rv, "--refresh", "--combined"]).ok();
+    assert!(repo.join("late.txt").is_file(), "the trigger commit must have landed");
+    assert_eq!(s["commits"].as_array().unwrap().len(), 3);
+    let combined: Vec<&str> = s["combined_files"].as_array().unwrap().iter().map(|f| f["path"].as_str().unwrap()).collect();
+    assert!(combined.contains(&"late.txt"), "{combined:?}");
+    assert!(s["working_files"].as_array().unwrap().is_empty(), "the late commit is not an uncommitted change");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_checkout_during_refresh_uses_one_snapshot() {
+    let mut env = Env::new();
+    let (repo, rv) = code_repo(&env);
+    env.git(&repo, &["checkout", "-q", "main"]);
+    env.git(&repo, &["checkout", "-qb", "other"]);
+    env.commit(&repo, "other.txt", "other\n", "other");
+    env.git(&repo, &["checkout", "-q", "feature"]);
+    trigger_during_refresh_log(&mut env, &repo, "checkout");
+    let s = env.trv(&["review", "show", &rv, "--refresh", "--working-tree"]).ok();
+    assert_eq!(env.git(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]), "other", "the trigger checkout must have landed");
+    assert_eq!(s["commits"].as_array().unwrap().len(), 2);
+    let combined: Vec<&str> = s["combined_files"].as_array().unwrap().iter().map(|f| f["path"].as_str().unwrap()).collect();
+    assert!(combined.contains(&"src/lib.rs"), "{combined:?}");
+    assert!(s["working_files"].as_array().unwrap().is_empty(), "the new checkout is clean");
+}
+
+#[test]
 fn code_review_lists_commits_and_checks_lines_against_hunks() {
     let env = Env::new();
     let (repo, rv) = code_repo(&env);

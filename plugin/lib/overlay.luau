@@ -82,7 +82,7 @@ end
 local SEVERITY_RANK: { [string]: number } = { info = 1, warning = 2, error = 3 }
 
 function M.empty(): any
-	return { notes = {}, files = {}, paths = 0, overflow = false, reviews = {} }
+	return { notes = {}, files = {}, paths = 0, overflow = false, reviews = {}, has_old = false }
 end
 
 function M.add(result: any, data: any, source: any, blocked: { [string]: boolean }, tip: string?)
@@ -106,6 +106,9 @@ function M.add(result: any, data: any, source: any, blocked: { [string]: boolean
 		local a = thread.anchor
 		if thread.outdated or a.kind ~= "lines" then
 			continue
+		end
+		if source.kind == "worktree" and a.side == "old" then
+			result.has_old = true
 		end
 		if source.kind == "commit" then
 			if a.sha ~= source.commit then

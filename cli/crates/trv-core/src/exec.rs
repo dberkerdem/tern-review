@@ -4,8 +4,12 @@
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+#[cfg(unix)]
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(windows)]
+use std::time::Instant;
 
 use process_wrap::std::*;
 use trv_contract::{Result, TrvError};
@@ -76,14 +80,28 @@ pub fn run(program: &str, args: &[&str], cwd: Option<&Path>, stdin: Option<&[u8]
         })
     });
 
-    let deadline = Instant::now() + timeout;
-    let mut sleep = Duration::from_millis(1);
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
+    #[cfg(unix)]
+    let status = {
+        let pid = child.id();
+        let (tx, rx) = mpsc::channel();
+        let waiter = thread::spawn(move || {
+            let _ = tx.send(child.wait());
+        });
+        match rx.recv_timeout(timeout) {
+            Ok(Ok(status)) => status,
+            Ok(Err(e)) => {
+                let _ = waiter.join();
+                return Err(TrvError::internal(format!("waiting for '{program}': {e}")));
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                // Kill the process group, then let the waiter reap the leader and
+                // every descendant, as `ChildWrapper::kill` does.
+                if let Ok(pgid) = i32::try_from(pid) {
+                    unsafe {
+                        libc::kill(-pgid, libc::SIGKILL);
+                    }
+                }
+                let _ = waiter.join();
                 return Err(TrvError::busy(format!(
                     "'{program} {}' did not finish within {} ms",
                     args.first().copied().unwrap_or_default(),
@@ -91,11 +109,35 @@ pub fn run(program: &str, args: &[&str], cwd: Option<&Path>, stdin: Option<&[u8]
                 ))
                 .hint("Raise the limit: `trv config set limits.exec_timeout_ms 30000`"));
             }
-            Ok(None) => {
-                thread::sleep(sleep);
-                sleep = (sleep * 2).min(Duration::from_millis(20));
+            Err(RecvTimeoutError::Disconnected) => {
+                let _ = waiter.join();
+                return Err(TrvError::internal(format!("waiting for '{program}': waiter stopped")));
             }
-            Err(e) => return Err(TrvError::internal(format!("waiting for '{program}': {e}"))),
+        }
+    };
+    #[cfg(windows)]
+    let status = {
+        let deadline = Instant::now() + timeout;
+        let mut sleep = Duration::from_millis(1);
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if Instant::now() >= deadline => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(TrvError::busy(format!(
+                        "'{program} {}' did not finish within {} ms",
+                        args.first().copied().unwrap_or_default(),
+                        timeout.as_millis()
+                    ))
+                    .hint("Raise the limit: `trv config set limits.exec_timeout_ms 30000`"));
+                }
+                Ok(None) => {
+                    thread::sleep(sleep);
+                    sleep = (sleep * 2).min(Duration::from_millis(20));
+                }
+                Err(e) => return Err(TrvError::internal(format!("waiting for '{program}': {e}"))),
+            }
         }
     };
     if let Some(w) = writer {

@@ -28,6 +28,7 @@ pub(crate) enum DiffScope<'a> {
     Combined(&'a str, &'a str),
     Range(&'a str, &'a str),
     WorkingTree,
+    WorkingTreeAt(Option<&'a str>),
 }
 
 impl Git {
@@ -112,13 +113,19 @@ impl Git {
         Ok(self.run_opt(root, &["merge-base", "--end-of-options", a, b])?.filter(|s| !s.is_empty()))
     }
 
-    /// Commits of `base..head` oldest first (`merge-base(base, head)..head`).
-    pub fn commits(&self, root: &Path, base: &str, head: &str) -> Result<Vec<CommitInfo>> {
+    /// Resolves head, base and merge-base once for a review snapshot.
+    pub fn range_refs(&self, root: &Path, base: &str, head: &str) -> Result<(String, String, Option<String>)> {
         let head_sha = self.rev(root, head)?;
         let base_sha = self.rev(root, base)?;
-        let range = match self.merge_base(root, &base_sha, &head_sha)? {
+        let merge_base = self.merge_base(root, &base_sha, &head_sha)?;
+        Ok((base_sha, head_sha, merge_base))
+    }
+
+    /// Commits of `merge-base(base, head)..head` oldest first, with refs already resolved.
+    pub fn commits_from(&self, root: &Path, head_sha: &str, merge_base: Option<&str>) -> Result<Vec<CommitInfo>> {
+        let range = match merge_base {
             Some(mb) => format!("{mb}..{head_sha}"),
-            None => head_sha,
+            None => head_sha.to_string(),
         };
         let out = self.run(root, &["log", "--reverse", "--format=%H%x1f%s", "--end-of-options", &range])?;
         Ok(out
@@ -126,6 +133,12 @@ impl Git {
             .filter_map(|l| l.split_once('\x1f'))
             .map(|(sha, subject)| CommitInfo { sha: sha.to_string(), subject: subject.to_string() })
             .collect())
+    }
+
+    /// Commits of `base..head` oldest first (`merge-base(base, head)..head`).
+    pub fn commits(&self, root: &Path, base: &str, head: &str) -> Result<Vec<CommitInfo>> {
+        let (_, head_sha, merge_base) = self.range_refs(root, base, head)?;
+        self.commits_from(root, &head_sha, merge_base.as_deref())
     }
 
     /// `git patch-id --stable` of each commit (first-parent diff for merges).
@@ -152,7 +165,7 @@ impl Git {
         Ok(out)
     }
 
-    fn empty_tree(&self, root: &Path) -> Result<String> {
+    pub(crate) fn empty_tree(&self, root: &Path) -> Result<String> {
         let out = self.raw(root, &["hash-object", "-t", "tree", "--stdin"], Some(b""))?;
         Ok(out.stdout_str().trim().to_string())
     }
@@ -167,9 +180,31 @@ impl Git {
         self.diff(root, DiffScope::Commit(sha), 3, None)
     }
 
+    /// Full sha of `HEAD`, or `None` when the checkout has no commit yet.
+    pub fn head_commit(&self, root: &Path) -> Result<Option<String>> {
+        Ok(self.run_opt(root, &["rev-parse", "--verify", "-q", "HEAD^{commit}"])?.filter(|s| !s.is_empty()))
+    }
+
     /// Staged, unstaged and untracked non-ignored files against HEAD.
     pub fn working_tree_diff(&self, root: &Path) -> Result<Vec<FileDiff>> {
         self.diff(root, DiffScope::WorkingTree, 3, None)
+    }
+
+    /// Working-tree diff against a HEAD resolved earlier, so a checkout cannot change the base mid-read.
+    pub(crate) fn working_tree_diff_at(
+        &self, root: &Path, head: Option<&str>, context: u32, file: Option<&FileDiff>,
+    ) -> Result<Vec<FileDiff>> {
+        let base = match head {
+            Some(sha) => sha.to_string(),
+            None => self.empty_tree(root)?,
+        };
+        let path = file.map(|f| f.path.as_str());
+        let old_path = file.and_then(|f| f.old_path.as_deref());
+        let mut files = self.range_diff(root, &base, None, context, path, old_path)?;
+        if path.is_none() || files.is_empty() {
+            self.add_untracked(root, path, &mut files)?;
+        }
+        Ok(files)
     }
 
     pub(crate) fn diff(&self, root: &Path, scope: DiffScope<'_>, context: u32, file: Option<&FileDiff>) -> Result<Vec<FileDiff>> {
@@ -195,16 +230,10 @@ impl Git {
                 }
             }
             DiffScope::WorkingTree => {
-                let base = match self.run_opt(root, &["rev-parse", "--verify", "-q", "HEAD^{commit}"])? {
-                    Some(sha) => sha,
-                    None => self.empty_tree(root)?,
-                };
-                let mut files = range(&base, None)?;
-                if path.is_none() || files.is_empty() {
-                    self.add_untracked(root, path, &mut files)?;
-                }
-                Ok(files)
+                let head = self.head_commit(root)?;
+                self.working_tree_diff_at(root, head.as_deref(), context, file)
             }
+            DiffScope::WorkingTreeAt(head) => self.working_tree_diff_at(root, head, context, file),
         }
     }
 
