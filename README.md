@@ -29,6 +29,8 @@ Needs Tern (see [which version](#tern-versions)), `git`, and (to build from sour
    tern plugin link ./plugin
    ```
 
+   On Tern 1.0.7 and older, a linked checkout loses the plugin after a pull. Upgrade Tern to 1.0.8 before pulling, or keep the linked checkout on `v0.2.0` (`35bbe087`) for Tern 1.0.3-1.0.7.
+
    The plugin finds `trv` through your login shell's `PATH`. If it cannot, write `{"cli_path": "/full/path/to/trv"}` to `kv.json` in the plugin's data folder (macOS: `~/Library/Application Support/Tern/plugin-data/tern-review/`).
 
 3. **The agent skill.** Put it where your coding agent reads skills, for example:
@@ -139,11 +141,11 @@ The plugin needs `git` on the `PATH` that Tern's daemon sees (`trv` runs it), an
 |---|---|
 | 1.0.1 | `8f6a7d4` or older |
 | 1.0.2 (`2d7f515`) | `d137796` for review blocks and agent controls; no native Git notes |
-| 1.0.3 (`8055aad39`) | Review blocks, native Git notes, file-only shortcuts and agent delivery status |
-| 1.0.4 (`9f6b5a5ca59`) | Same as 1.0.3 |
-| 1.0.5 (`84aa0507dc7`) | Same as 1.0.3, with refreshed API types and native badge/typed-event fixes |
-| 1.0.6 (`d6485d8bb7d`) | Same as 1.0.5, with refreshed API comments |
-| 1.0.7 (`e66a2e03e39`) | Same as 1.0.5, with refreshed API comments |
+| 1.0.3 (`8055aad39`) | `v0.2.0` (`35bbe087`): review blocks, native Git notes, file-only shortcuts and agent delivery status |
+| 1.0.4 (`9f6b5a5ca59`) | Same as `v0.2.0` (`35bbe087`) |
+| 1.0.5 (`84aa0507dc7`) | Same as `v0.2.0` (`35bbe087`), with refreshed API types and native badge/typed-event fixes |
+| 1.0.6 (`d6485d8bb7d`) | Same as `v0.2.0` (`35bbe087`), with refreshed API comments |
+| 1.0.7 (`e66a2e03e39`) | Same as `v0.2.0` (`35bbe087`), with refreshed API comments |
 | 1.0.8 (`17a8e817a18`) | Current plugin: file badges carry severity tones and `plugin/tern.d.luau` is refreshed |
 
 The current plugin needs **Tern 1.0.8 or later**; `plugin/plugin.toml` sets `min_tern_version = "1.0.8"`, so Tern 1.0.7 and older refuse to load it.

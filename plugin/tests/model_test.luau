@@ -808,6 +808,29 @@ do
 	eq(out.files["mixed.rs"].tone, "error", "file badge keeps the most severe tone")
 	eq(out.notes[1].tone, "warning", "question note tone")
 	eq(out.notes[2].tone, "error", "blocking note tone")
+	data.review.id = "rv_2"
+	data.threads = { thread("later-nit", "mixed.rs", "nit") }
+	overlay.add(out, data, { kind = "worktree", side = "unstaged" }, {})
+	eq(out.files["mixed.rs"].badge, "4", "later review adds to the existing badge")
+	eq(out.files["mixed.rs"].tone, "error", "later nit from another review keeps error")
+	local cap_threads = { thread("cap-question", "cap.rs", "question") }
+	for i = 1, 255 do
+		table.insert(cap_threads, thread("cap-nit-" .. i, "cap.rs", "nit"))
+	end
+	table.insert(cap_threads, thread("cap-blocking", "cap.rs", "blocking"))
+	local cap: any = {
+		review = { id = "rv_1", root = "/repo", kind = "git", state = "active" },
+		threads = cap_threads,
+		working_diff = {
+			{ path = "cap.rs", hunks = { { lines = { { new = 1, text = "line" } } } } },
+		},
+	}
+	local capped = overlay.empty()
+	overlay.add(capped, cap, { kind = "worktree", side = "unstaged" }, {})
+	eq(#capped.notes, 256, "note cap fills exactly")
+	eq(capped.overflow, true, "blocking past note cap marks overflow")
+	eq(capped.files["cap.rs"].badge, "257", "blocking past note cap still counts")
+	eq(capped.files["cap.rs"].tone, "error", "blocking past note cap upgrades the badge")
 end
 
 do
