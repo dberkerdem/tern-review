@@ -103,6 +103,8 @@ pub fn run<R: BufRead + Send + 'static, W: Write>(ctx: &mut Ctx, input: R, outpu
 
     let mut watched: BTreeMap<i64, Watched> = BTreeMap::new();
     let mut out = Out { w: output, closed: false };
+    // Read settings now: writes before folder registration produced no event.
+    out.line(&WatchLine::ConfigChanged);
     loop {
         if out.closed {
             return Ok(());

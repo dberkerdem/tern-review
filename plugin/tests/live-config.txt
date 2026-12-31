@@ -1,11 +1,16 @@
 # Color changes redraw an open block; routing changes apply on the next open.
 size 1280 800
 ready
-run ". ./env" done
+run ". ./env; hold_watch" done
 open-files .tern-review/rv_1.review
 run "sleep 1" done
 plugins expect "c1 · blocking"
 expect-node ".sf-t-error"
+tab 1
+# Change settings after spawn but before the watcher can observe writes.
+run "trv config set colors.blocking success; echo go > @T@/data/start; sleep 1" done
+tab 2
+expect-node ".sf-t-success"
 tab 1
 run "trv config set colors.blocking info; sleep 1" done
 tab 2

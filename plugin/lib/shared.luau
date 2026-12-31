@@ -257,7 +257,6 @@ start_watcher = function()
 			send(string.format("watch %s --since %d", rv, cursors[rv] or 0))
 		end
 	end
-	M.refresh_config()
 end
 
 local function retain(rv: string, cursor: number)
