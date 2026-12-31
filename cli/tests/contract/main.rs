@@ -61,7 +61,7 @@ fn schema_lists_commands_codes_and_settings() {
     }
     let keys: Vec<&str> = s["settings"].as_array().unwrap().iter().map(|x| x["key"].as_str().unwrap()).collect();
     assert!(keys.contains(&"colors.resolved") && keys.contains(&"limits.exec_timeout_ms"));
-    assert_eq!(s["watch_events"].as_array().unwrap().len(), 5);
+    assert_eq!(s["watch_events"].as_array().unwrap().len(), 6);
 }
 
 const VERBS: &[&str] = &[

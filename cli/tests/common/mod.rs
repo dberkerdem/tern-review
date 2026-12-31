@@ -203,7 +203,10 @@ impl Env {
                 }
             }
         });
-        Watcher { stdin: child.stdin.take(), child, lines: rx }
+        let w = Watcher { stdin: child.stdin.take(), child, lines: rx };
+        let first = w.next(std::time::Duration::from_secs(5)).expect("watcher startup");
+        assert_eq!(first["kind"], "config-changed");
+        w
     }
 }
 

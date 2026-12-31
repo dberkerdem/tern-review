@@ -22,6 +22,21 @@ _holds() {
 }
 # want 'JQ FILTER' TRV ARGS...: the filter holds for trv's answer.
 want() { poll _holds "$@"; }
+# Hold just the watcher between spawn and folder registration.
+hold_watch() {
+  mkfifo "$TRV_DATA/start"
+  mv ../bin/trv ../bin/trv-real
+  cat >../bin/trv <<'SH'
+#!/bin/sh
+if [ "$4" = watch ]; then
+  mv -f "$0-real" "$0"
+  read -r go < "$TRV_DATA/start"
+  exec "$0" "$@"
+fi
+exec "$0-real" "$@"
+SH
+  chmod +x ../bin/trv
+}
 # The pids of this run's `trv watch` processes, and no others.
 watchers() {
   for p in $(pgrep -f 'trv --json --as reviewer watch'); do

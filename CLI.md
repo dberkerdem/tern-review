@@ -221,12 +221,12 @@ Settings live in one TOML file, `DATA/config.toml` by default (moved by `--confi
 
 | Key | Kind | Default | Meaning |
 |---|---|---|---|
-| `store.path` | path | `DATA/reviews.db` | Path to the central SQLite database |
+| `store.path` | path | `DATA/reviews.db` | Path to the central SQLite database. Close open reviews and reload the plugin after changing it. |
 | `store.keep_days` | int, 1-3650 | `30` | Default age for `trv prune --keep` |
 | `docs.outside_git` | bool | `true` | Allow document reviews outside a git checkout (pointers in `DATA/docs/`) |
 | `review.severity` | enum | `question` | Default severity of a new comment (`question`, `nit`, `blocking`) |
 | `review.default_base` | string | remote default branch | Default `--base` for `trv review create` when omitted |
-| `review.open_markdown` | bool | `false` | Read by the Tern plugin: open every Markdown file in the review view instead of Tern's editor |
+| `review.open_markdown` | bool | `false` | Open local Markdown files in the review view. Back-to-back opens can use the old setting until the background refresh finishes. |
 | `agent.default_command` | string | empty | Command to start an agent when none is pinned or running; empty means Tern's default agent |
 | `colors.blocking` | Tern tone | `error` | Highlight tone of blocking threads |
 | `colors.question` | Tern tone | `warning` | Highlight tone of question threads |
@@ -269,7 +269,9 @@ trv review pin rv_42 --clear
 ## 8. Contract for the Tern plugin
 
 The plugin calls `trv` with `--json --as reviewer`. It reads diffs from the CLI and never runs git for them.
-- `trv watch`: reads `watch rv_42 --since N` / `unwatch rv_42` lines on stdin, prints one JSON event per line on stdout, and exits when stdin closes. See `watch_events` in `trv schema`.
+- `trv watch`: reads `watch rv_42 --since N` / `unwatch rv_42` lines on stdin, prints one JSON event per line on stdout, and exits when stdin closes. Its first line is `{"kind":"config-changed"}` after it registers the config folders, even without a review subscription. See `watch_events` in `trv schema`.
+- For a symlinked `config.toml`, the watcher follows edits and atomic replacements of the target resolved at startup. Restart the watcher to follow a new target if the link is retargeted or was dangling at startup.
+- For a custom config file, use an absolute path in an existing directory. Missing parent directories and some relative paths are not watched.
 - `trv review show RV [--combined | --working-tree | --sha S] [--full-file] [--file PATH] [--refresh] [--since-last-look]`:
   - For git reviews, `ReviewShow.combined_files` is a list of `CommitFile` records for `merge-base(base, head)..head`, and `ReviewShow.working_files` lists staged, unstaged, and untracked changes against `HEAD`. With `--since-last-look` and an existing `last_look`, the combined range is `last_look..head` instead. Each `CommitFile`, whether combined, working-tree, or per-commit, has `additions: u32` and `deletions: u32` (both zero for binary or empty diffs).
   - `--combined` adds `ReviewShow.combined_diff`, a list of `FileDiff` records with parsed hunks for the combined range. `--working-tree` adds `ReviewShow.working_diff` covering staged, unstaged, and untracked files. Both pairs (`combined_files`/`combined_diff`, `working_files`/`working_diff`) are omitted when not populated.
@@ -291,6 +293,7 @@ The plugin calls `trv` with `--json --as reviewer`. It reads diffs from the CLI 
 | `doc-changed` | `review`, `file` | A reviewed file changed (after its refresh events) |
 | `commits-changed` | `review` | Commits or refs changed (after its refresh events) |
 | `review-gone` | `review` | The review was removed |
+| `config-changed` | none | Read the settings now: once at startup and again on changes to `config.toml` |
 | `watch-error` | `review`, `error_kind`, `error` | A bad stdin line or an unknown review; the watcher keeps running |
 
 Event kinds: `review-updated`, `review-closed`, `thread-added`, `thread-updated`, `message-added`, `message-edited`, `message-removed`, `round-sent`, `viewed-changed`, `seen-changed`.
@@ -312,7 +315,7 @@ Always JSON, exit `0`, no side effects, needs no checkout. Generated from the cl
   "enums": { "severity": ["question", "nit", "blocking"], "outcome": ["fixed", "pushback", "question"], "review_state": ["active", "approved", "closed"] },
   "settings": [{ "key": "docs.outside_git", "kind": "bool", "default": "true", "env": "TRV_DOCS_OUTSIDE_GIT", "description": "..." }],
   "paths": { "config": "TRV_CONFIG", "data": "TRV_DATA" },
-  "watch_events": ["event", "doc-changed", "commits-changed", "review-gone", "watch-error"],
+  "watch_events": ["event", "doc-changed", "commits-changed", "review-gone", "config-changed", "watch-error"],
   "exit_codes": { "0": "ok", "1": "error", "2": "invalid", "3": "busy", "4": "not_found", "5": "conflict", "77": "denied" }
 }
 ```

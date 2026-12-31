@@ -87,10 +87,36 @@ fn rename_on_save_gives_one_doc_changed() {
 }
 
 #[test]
+fn config_changes_are_reported_without_a_watched_review() {
+    let env = Env::new();
+    let w = env.watch();
+    env.trv(&["config", "set", "colors.blocking", "success"]).ok();
+    w.wait_for(Duration::from_secs(5), |v| v["kind"] == "config-changed");
+    assert!(w.drain(Duration::from_millis(300)).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_config_reports_target_edits_and_replacements() {
+    let env = Env::new();
+    std::fs::create_dir_all(&env.data).unwrap();
+    let target = env.cwd.join("settings.toml");
+    std::fs::write(&target, "").unwrap();
+    std::os::unix::fs::symlink(&target, env.data.join("config.toml")).unwrap();
+    let w = env.watch();
+
+    std::fs::write(&target, "[colors]\nblocking = 'info'\n").unwrap();
+    w.wait_for(Duration::from_secs(5), |v| v["kind"] == "config-changed");
+    let tmp = env.cwd.join("new.toml");
+    std::fs::write(&tmp, "").unwrap();
+    std::fs::rename(tmp, target).unwrap();
+    w.wait_for(Duration::from_secs(5), |v| v["kind"] == "config-changed");
+}
+
+#[test]
 fn closing_stdin_exits_within_a_second() {
     let env = Env::new();
     let mut w = env.watch();
-    std::thread::sleep(Duration::from_millis(200));
     let t = Instant::now();
     w.close_stdin();
     loop {

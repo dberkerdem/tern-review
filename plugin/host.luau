@@ -9,18 +9,7 @@ local shared = require("./lib/shared")
 local overlay = require("./lib/overlay")
 local git_comment = require("./lib/git_comment")
 
--- Snapshot of the settings the window half reads (colors, open_markdown).
-trv.run({ "config", "list" }, nil, function(out, err)
-	if err then
-		tern.log.warn("tern-review: trv config list failed: " .. err.error)
-		return
-	end
-	local snap: { [string]: any } = {}
-	for _, s in out.settings do
-		snap[s.key] = s.value
-	end
-	tern.kv.set("config", snap)
-end)
+shared.refresh_config()
 
 doc.define()
 git.define()
@@ -97,6 +86,10 @@ end
 tern.on("message", function(ev, cx): any
 	local data = ev.data
 	local op = data and data.op
+	if op == "refresh_config" then
+		shared.refresh_config()
+		return true
+	end
 	if op == "native" then
 		native_threads(ev, data)
 		return nil
