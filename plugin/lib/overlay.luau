@@ -79,6 +79,8 @@ local function clipped(s: string): string
 	return string.sub(s, 1, last - 1) .. "…"
 end
 
+local SEVERITY_RANK: { [string]: number } = { info = 1, warning = 2, error = 3 }
+
 function M.empty(): any
 	return { notes = {}, files = {}, paths = 0, overflow = false, reviews = {} }
 end
@@ -113,11 +115,15 @@ function M.add(result: any, data: any, source: any, blocked: { [string]: boolean
 			or (source.kind == "branch" and not source.base))) or not verified(files[a.path], a) then
 			continue
 		end
+		local tone = if thread.severity == "blocking" then "error" elseif thread.severity == "question" then "warning" else "info"
 		local file = result.files[a.path]
 		if file then
 			file.badge = tostring((tonumber(file.badge) :: number) + 1)
+			if (SEVERITY_RANK[tone] :: number) > (SEVERITY_RANK[file.tone] :: number) then
+				file.tone = tone
+			end
 		elseif result.paths < 512 then
-			result.files[a.path] = { badge = "1" }
+			result.files[a.path] = { badge = "1", tone = tone }
 			result.paths += 1
 		else
 			result.overflow = true
@@ -132,7 +138,7 @@ function M.add(result: any, data: any, source: any, blocked: { [string]: boolean
 			id = id, path = a.path, side = a.side, from = a.line_start, to = a.line_end,
 			title = id .. " · " .. thread.status .. " · " .. thread.severity .. " · " .. last.author,
 			text = clipped(last.body),
-			tone = if thread.severity == "blocking" then "error" elseif thread.severity == "question" then "warning" else "info",
+			tone = tone,
 		})
 	end
 end
