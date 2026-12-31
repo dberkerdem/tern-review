@@ -1,0 +1,33 @@
+# Delete a quoted line under a native review after removing the worktree clear.
+size 1280 800
+ready
+run ". ./env" done
+run "printf '# Design\n\nWe cache briefly.\n\n- one\n- two\n\nSecond para with foo.\n' > design.md; trv --as reviewer thread add rv_2 --working-tree --file design.md --side new --lines 3-3 --severity blocking --body 'quote move note' >/dev/null; trv --as reviewer thread add rv_2 --working-tree --file design.md --side new --lines 5-5 --severity question --body 'second note' >/dev/null" done
+git open "@T@/repo"
+git wait
+git review wip
+git wait
+split right
+focus right
+wait 200
+run "sleep 1.5" done
+wait 200
+run "sleep 1.5" done
+wait 200
+run "sleep 0.2" done
+wait 200
+shot d0-before
+run "printf '# Design\n\n- one\n- two\n\nSecond para with foo.\n' > design.md" done
+shot d1-after-edit
+run "sleep 0.5" done
+wait 200
+shot d2-after-watch
+expect-node ".kd-ap-text[aria-label*='Outdated']"
+wait 200
+run "sleep 1.5" done
+wait 200
+run "sleep 1.5" done
+wait 200
+expect-node ".kd-ap-text[aria-label*='Outdated']"
+expect-node ".kd-ap-text[aria-label*='Line 3']"
+shot d3-reloaded

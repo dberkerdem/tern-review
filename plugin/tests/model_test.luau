@@ -834,6 +834,88 @@ do
 end
 
 do
+	local overlay = require("../lib/overlay")
+	local function thread(id, path, first, last, quote, severity)
+		return {
+			id = id, status = "draft", severity = severity,
+			anchor = { kind = "lines", path = path, side = "new", sha = nil, line_start = first, line_end = last, quote = quote },
+			messages = { { author = "reviewer", body = "note " .. id } },
+		}
+	end
+	local long = string.rep("x", 4097)
+	local data: any = {
+		review = { id = "rv_1", root = "/repo", kind = "git", state = "active" },
+		threads = {
+			thread("exact", "ok.rs", 1, 1, "ok", "question"),
+			thread("blocking", "ok.rs", 1, 1, "ok", "blocking"),
+			thread("tab", "edge.rs", 1, 1, "\tindented", "nit"),
+			thread("cr", "edge.rs", 2, 2, "crlf\r", "question"),
+			thread("long", "edge.rs", 3, 3, long, "nit"),
+			thread("multi", "edge.rs", 4, 5, "first\nlast", "blocking"),
+			thread("mixed", "mixed.rs", 1, 1, "a\tb", "nit"),
+			thread("unicode", "mixed.rs", 2, 2, "é\tb", "nit"),
+			thread("empty", "empty.rs", 1, 1, "", "nit"),
+		},
+		working_diff = {
+			{ path = "ok.rs", hunks = { { lines = { { new = 1, text = "ok" } } } } },
+			{ path = "edge.rs", hunks = { { lines = {
+				{ new = 1, text = "\tindented" },
+				{ new = 2, text = "crlf\r" },
+				{ new = 3, text = long },
+				{ new = 4, text = "first" },
+				{ new = 5, text = "last" },
+			} } } },
+			{ path = "mixed.rs", hunks = { { lines = {
+				{ new = 1, text = "a\tb" },
+				{ new = 2, text = "é\tb" },
+			} } } },
+			{ path = "empty.rs", hunks = { { lines = { { new = 1, text = "" } } } } },
+		},
+	}
+	local out = overlay.empty()
+	overlay.add(out, data, { kind = "worktree", side = "unstaged" }, {})
+	eq(out.notes[1].quote, "ok", "quote keeps an exact line")
+	eq(out.notes[2].quote, "ok", "quote repeats for another thread")
+	eq(out.notes[3].quote, "    indented", "tab quote uses Tern's 4-column expansion")
+	eq(out.notes[4].quote, "crlf", "CR quote drops one trailing CR like Tern")
+	eq(out.notes[5].quote, nil, "quote over 4096 bytes omitted")
+	eq(out.notes[6].quote, "last", "multiline quote uses its last line")
+	eq(out.notes[7].quote, "a   b", "tab expansion counts preceding characters")
+	eq(out.notes[8].quote, "é   b", "tab expansion counts UTF-8 characters, not bytes")
+	eq(out.notes[9].quote, nil, "empty quote omitted to avoid matching another blank line")
+end
+
+do
+	local overlay = require("../lib/overlay")
+	local function thread(id, quote, outdated)
+		return {
+			id = id, status = "open", severity = "blocking", outdated = outdated,
+			anchor = { kind = "lines", path = "code.rs", side = "new", sha = nil, line_start = 3, line_end = 3, quote = quote },
+			messages = { { author = "reviewer", body = "note " .. id } },
+		}
+	end
+	local data: any = {
+		review = { id = "rv_1", root = "/repo", kind = "git", state = "active" },
+		threads = {
+			thread("gone", "removed\nwe cache briefly", true),
+			thread("stale-flag", "still here", true),
+			thread("not-outdated", "still here", false),
+			thread("long-gone", string.rep("x", 5000), true),
+		},
+		working_diff = {
+			{ path = "code.rs", hunks = { { lines = { { new = 3, text = "still here" } } } } },
+		},
+	}
+	local out = overlay.empty()
+	overlay.add(out, data, { kind = "worktree", side = "unstaged" }, {})
+	eq(#out.notes, 2, "outdated line notes stay for Tern, stale flags and unquotable lines stay out")
+	eq(out.notes[1].quote, "we cache briefly", "outdated note carries its last quote line")
+	eq(out.notes[1].id, "rv_1:gone", "outdated note id")
+	eq(out.notes[2].id, "rv_1:not-outdated", "current note remains")
+	eq(out.files["code.rs"].badge, "2", "outdated line counts beside the file")
+end
+
+do
 	eq(model.comment_anchor_label("src/a.rs", "new", 3, 9), "src/a.rs, new, lines 3-9", "Git comma anchor label")
 	eq(model.comment_anchor_label("src/a.rs", "old", 2, 2), "src/a.rs, old, line 2", "single-line label")
 	local patch = table.concat({

@@ -6,7 +6,7 @@ local M = {}
 
 type State = {
 	pane: number, repo: string, source: GitReviewSource, generation: number,
-	timer: TimerHandle?, result: any, backoff: number?,
+	timer: TimerHandle?, result: any, backoff: number?, unquoted: boolean?,
 }
 local panes: { [number]: State } = {}
 
@@ -34,6 +34,7 @@ local function clear(cx: WindowCx, s: State)
 	if s.result then
 		cx.git:annotate(s.pane, { repo = s.repo })
 		s.result = nil
+		s.unquoted = nil
 	end
 end
 
@@ -88,6 +89,12 @@ local function replace(cx: WindowCx, s: State, generation: number, result: any)
 		tern.log.warn("tern-review: " .. tostring(applied))
 	elseif applied then
 		s.result = result
+		s.unquoted = false
+		for _, note in result.notes do
+			if note.quote == nil then
+				s.unquoted = true
+			end
+		end
 		if result.overflow then
 			cx:toast("info", "Only the first 256 notes and 512 file badges fit", "Open the full review for all threads")
 		end
@@ -143,7 +150,9 @@ refresh = function(cx: WindowCx, s: State, gitChanged: boolean?)
 	-- old set until its replacement is accepted. Commits are immutable too.
 	if gitChanged then
 		cx.hosts:send("local", { op = "native_wait", pane = s.pane })
-		if s.source.kind == "worktree" then
+		-- Quoted notes follow in Tern as soon as the diff changes; clear only when
+		-- an annotation cannot carry an exact quote.
+		if s.source.kind == "worktree" and s.unquoted then
 			clear(cx, s)
 		end
 	end
@@ -204,13 +213,14 @@ local function shown(ev: { pane: number }, cx: WindowCx)
 			return
 		end
 		drop(cx, old)
+		-- Clear the previous contribution before a new review/source takes the
+		-- pane, and when the review closes. Tern also drops notes when a pane
+		-- moves to another repository, but clearing here keeps review switches
+		-- from ever leaving an old note behind.
+		cx.git:annotate(pane, { repo = if r then r.repo else old.repo })
 	end
 	if not r then
 		return
-	end
-	-- Clear even an old branch guard with an implicit (wildcard) base.
-	if old then
-		cx.git:annotate(pane, { repo = r.repo })
 	end
 	local source = r.source
 	if source.kind == "range" or (source.kind == "worktree" and source.side == "staged") then

@@ -55,11 +55,11 @@ Document review comes first; code review second.
 
 ### Reading threads in Tern's Review changes
 
-In Tern 1.0.8 and later, **Review changes** shows the latest message of each matching `trv` thread under its line, and a count beside the file. The count is tinted by the most severe matching thread: blocking red, question amber, otherwise the default color. Click the note or move to it and press Enter to open the full thread in the plugin. Reading the native diff creates no review. Tern's own comment keys and review chip keep their usual behavior.
+In Tern 1.0.8 and later, **Review changes** shows the latest message of each matching `trv` thread under its line, and a count beside the file. The count is tinted by the most severe matching thread: blocking red, question amber, otherwise the default color. Notes follow their exact quoted line while Tern can match it, and show **Outdated** when it cannot. Click the note or move to it and press Enter to open the full thread in the plugin. Reading the native diff creates no review. Tern's own comment keys and review chip keep their usual behavior.
 
 - Commit notes match the full commit id. Branch notes match the branch name and tip commit. With an automatic base only new-side lines can be verified; old-side lines require the same explicit base.
-- On the unstaged diff, new lines are the files on disk. Old lines match `trv` only in files with nothing staged. For branch and unstaged notes the entire anchored text must still match those lines in the `trv` diff.
-- Unverified, outdated, file-only and review-wide threads are omitted from both notes and counts. Staged diffs and arbitrary commit ranges have no overlay. The full review remains available from **Review: open…**, including drafts, replies, rounds and other scopes.
+- On the unstaged diff, new lines are the files on disk. Old lines match `trv` only in files with nothing staged. Notes carry their last anchored line's display text as Tern's quote: one trailing CR removed, tabs expanded to four-column stops, and lines over 4096 bytes without a quote. Tern follows the quote when lines move and shows Outdated when the line is gone; a long line without a quote is placed by line number after the next refresh.
+- Outdated line notes stay visible as Outdated while their file is in the current diff and count beside it. Threads that are neither verified nor outdated, and file-only and review-wide threads, are omitted from both notes and counts. Staged diffs and arbitrary commit ranges have no overlay. The full review remains available from **Review: open…**, including drafts, replies, rounds and other scopes.
 - Tern accepts 256 notes and 512 file counts per view. A notice tells you when there's more in the full review.
 
 ### Threads with the agent
@@ -146,7 +146,7 @@ The plugin needs `git` on the `PATH` that Tern's daemon sees (`trv` runs it), an
 | 1.0.5 (`84aa0507dc7`) | Same as `v0.2.0` (`35bbe087`), with refreshed API types and native badge/typed-event fixes |
 | 1.0.6 (`d6485d8bb7d`) | Same as `v0.2.0` (`35bbe087`), with refreshed API comments |
 | 1.0.7 (`e66a2e03e39`) | Same as `v0.2.0` (`35bbe087`), with refreshed API comments |
-| 1.0.8 (`17a8e817a18`) | Current plugin: file badges carry severity tones and `plugin/tern.d.luau` is refreshed |
+| 1.0.8 (`17a8e817a18`) | Current plugin: notes follow exact quoted lines, file badges carry severity tones, and `plugin/tern.d.luau` is refreshed |
 
 The current plugin needs **Tern 1.0.8 or later**; `plugin/plugin.toml` sets `min_tern_version = "1.0.8"`, so Tern 1.0.7 and older refuse to load it.
 

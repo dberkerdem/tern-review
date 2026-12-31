@@ -81,6 +81,65 @@ end
 
 local SEVERITY_RANK: { [string]: number } = { info = 1, warning = 2, error = 3 }
 
+-- Tern compares a note's quote with the diff line's display text: one
+-- trailing CR dropped, decoded, and tabs expanded to 4-column stops where
+-- columns count characters (`stencil_git::diff::texts`/`expand_tabs`). trv
+-- stores the raw diff line, so normalize the last line the same way.
+local function expand_tabs(line: string): string
+	if not string.find(line, "\t", 1, true) then
+		return line
+	end
+	local out = {}
+	local column = 0
+	local i = 1
+	while i <= #line do
+		local byte = string.byte(line, i) :: number
+		if byte == 9 then
+			local pad = 4 - column % 4
+			table.insert(out, string.rep(" ", pad))
+			column += pad
+			i += 1
+		else
+			local width = 1
+			if byte >= 0xF0 and byte <= 0xF4 then
+				width = 4
+			elseif byte >= 0xE0 and byte <= 0xEF then
+				width = 3
+			elseif byte >= 0xC2 and byte <= 0xDF then
+				width = 2
+			end
+			table.insert(out, string.sub(line, i, i + width - 1))
+			column += 1
+			i += width
+		end
+	end
+	return table.concat(out)
+end
+
+local function quote_line(quote: any): string?
+	if type(quote) ~= "string" then
+		return nil
+	end
+	local line = string.match(quote, "[^\n]*$")
+	if line == nil then
+		return nil
+	end
+	if string.sub(line, -1) == "\r" then
+		line = string.sub(line, 1, -2)
+	end
+	if string.find(line, "\r", 1, true) then
+		return nil
+	end
+	if line == "" then
+		return nil
+	end
+	line = expand_tabs(line)
+	if #line > 4096 then
+		return nil
+	end
+	return line
+end
+
 function M.empty(): any
 	return { notes = {}, files = {}, paths = 0, overflow = false, reviews = {} }
 end
@@ -104,15 +163,32 @@ function M.add(result: any, data: any, source: any, blocked: { [string]: boolean
 	end
 	for _, thread in data.threads do
 		local a = thread.anchor
-		if thread.outdated or a.kind ~= "lines" then
+		if a.kind ~= "lines" or not a.line_start or not a.line_end then
 			continue
 		end
+		local quote = quote_line(a.quote)
 		if source.kind == "commit" then
 			if a.sha ~= source.commit then
 				continue
 			end
-		elseif type(a.sha) == "string" or (a.side == "old" and (blocked[a.path]
-			or (source.kind == "branch" and not source.base))) or not verified(files[a.path], a) then
+		else
+			if type(a.sha) == "string" or (a.side == "old" and (blocked[a.path]
+				or (source.kind == "branch" and not source.base))) then
+				continue
+			end
+			local ok = verified(files[a.path], a)
+			if thread.outdated then
+				-- Tern shows Outdated when the note carries the old quote but
+				-- the line no longer has it. A stale flag with a matching quote
+				-- is not a real outdated note.
+				if ok or files[a.path] == nil or quote == nil then
+					continue
+				end
+			elseif not ok then
+				continue
+			end
+		end
+		if thread.outdated and quote == nil then
 			continue
 		end
 		local tone = if thread.severity == "blocking" then "error" elseif thread.severity == "question" then "warning" else "info"
@@ -139,6 +215,7 @@ function M.add(result: any, data: any, source: any, blocked: { [string]: boolean
 			title = id .. " · " .. thread.status .. " · " .. thread.severity .. " · " .. last.author,
 			text = clipped(last.body),
 			tone = tone,
+			quote = quote,
 		})
 	end
 end

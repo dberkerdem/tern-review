@@ -1,0 +1,30 @@
+size 1280 800
+ready
+run ". ./env" done
+run "long=$(head -c 4097 /dev/zero | tr '\\0' x); printf '# Design\\n\\n%s\\n\\n- one\\n- two\\n\\nSecond para with foo.\\n' \"$long\" > design.md; trv --as reviewer thread add rv_2 --working-tree --file design.md --side new --lines 3-3 --severity blocking --body 'long quote note' >/dev/null" done
+git open "@T@/repo"
+git wait
+git review wip
+git wait
+split right
+focus right
+wait 200
+run "sleep 1.5" done
+wait 200
+run "sleep 1.5" done
+wait 200
+run "sleep 0.2" done
+wait 200
+expect-node ".kd-ap-text[aria-label*='Line 3']"
+shot long-before
+run "long=$(head -c 4097 /dev/zero | tr '\\0' x); printf '# Design\\n\\nInserted\\n\\n%s\\n\\n- one\\n- two\\n' \"$long\" > design.md" done
+run "sleep 0.5" done
+wait 200
+shot long-after-watch
+wait 200
+run "sleep 1.5" done
+wait 200
+run "sleep 1.5" done
+wait 200
+expect-node ".kd-ap-text[aria-label*='Line 5']"
+shot long-reloaded

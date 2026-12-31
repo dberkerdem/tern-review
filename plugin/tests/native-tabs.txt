@@ -1,0 +1,54 @@
+# A tab-indented line and a tracked CRLF line keep notes that follow their lines.
+size 1280 800
+ready
+run ". ./env" done
+run "printf 'line one\r\nfoo changed\r\n' > crlf.md; printf 'package main\n\nfunc main() {\n\ttabbed()\n}\n' > tabs.go; trv --as reviewer thread add rv_2 --working-tree --file crlf.md --side new --lines 2-2 --severity blocking --body 'crlf quote' >/dev/null; trv --as reviewer thread add rv_2 --working-tree --file tabs.go --side new --lines 4-4 --severity question --body 'tab quote' >/dev/null" done
+git open "@T@/repo"
+git wait
+git review wip
+git wait
+split right
+focus right
+wait 200
+run "sleep 1.5" done
+wait 200
+run "sleep 1.5" done
+wait 200
+run "sleep 0.2" done
+wait 200
+git diff "crlf.md"
+wait 200
+expect-node ".kd-ap-text[aria-label*='Line 2']"
+shot crlf-before
+git diff "tabs.go"
+wait 200
+expect-node ".kd-ap-text[aria-label*='Line 4']"
+shot tabs-before
+run "mv @T@/bin/trv @T@/bin/trv-real; printf '%s\\n' '#!/bin/sh' 'case \" $* \" in *\" review show \"*) while [ ! -e \"@T@/gate\" ]; do sleep 0.1; done;; esac' 'exec \"$(dirname \"$0\")/trv-real\" \"$@\"' > @T@/bin/trv; chmod +x @T@/bin/trv" done
+run "printf 'line one\r\ninserted\r\nfoo changed\r\n' > crlf.md; printf 'package main\n\n// inserted\nfunc main() {\n\ttabbed()\n}\n' > tabs.go" done
+run "sleep 0.5" done
+wait 200
+run "sleep 0.5" done
+wait 200
+git diff "crlf.md"
+wait 200
+expect-node ".kd-ap-text[aria-label*='Line 3']"
+shot crlf-moved-before-refresh
+git diff "tabs.go"
+wait 200
+expect-node ".kd-ap-text[aria-label*='Line 5']"
+shot tabs-moved-before-refresh
+run "touch @T@/gate" done
+run "sleep 1.5" done
+wait 200
+run "sleep 1.5" done
+wait 200
+run "mv -f @T@/bin/trv-real @T@/bin/trv; rm -f @T@/gate" done
+git diff "crlf.md"
+wait 200
+expect-node ".kd-ap-text[aria-label*='Line 3']"
+shot crlf-moved
+git diff "tabs.go"
+wait 200
+expect-node ".kd-ap-text[aria-label*='Line 5']"
+shot tabs-moved

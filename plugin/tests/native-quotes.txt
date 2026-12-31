@@ -1,0 +1,55 @@
+# Native Git review notes carry a quote and severity tones. A note follows its
+# line when lines are inserted above it, and the file badge keeps the most
+# severe tone.
+size 1280 800
+ready
+run ". ./env" done
+# On main, change line 3 of design.md and add a blocking working-tree note on
+# line 3 plus a question note on line 5.
+run "printf '# Design\n\nWe cache briefly.\n\n- one\n- two\n\nSecond para with foo.\n' > design.md; trv --as reviewer thread add rv_2 --working-tree --file design.md --side new --lines 3-3 --severity blocking --body 'quote move note' >/dev/null; trv --as reviewer thread add rv_2 --working-tree --file design.md --side new --lines 5-5 --severity question --body 'second note' >/dev/null" done
+git open "@T@/repo"
+git wait
+git review wip
+git wait
+# Split beside the review so the shell can wait in real time for the plugin's
+# trv host read, then let the simulated clock run the annotation timer.
+split right
+focus right
+wait 200
+run "sleep 1.5" done
+wait 200
+run "sleep 1.5" done
+wait 200
+run "sleep 0.2" done
+wait 200
+expect-node ".kd-ap-text.bad"
+expect-node ".kd-ap-text.warn"
+expect-node ".ki-badge.bad"
+expect-node ".kd-ap-text[aria-label*='Line 3']"
+expect-node ".kd-ap-text[aria-label*='Line 5']"
+shot before
+# Hold the next trv review read so Tern's quote relocation is observable before
+# the plugin replacement arrives.
+run "mv @T@/bin/trv @T@/bin/trv-real; printf '%s\\n' '#!/bin/sh' 'case \" $* \" in *\" review show \"*) while [ ! -e \"@T@/gate\" ]; do sleep 0.1; done;; esac' 'exec \"$(dirname \"$0\")/trv-real\" \"$@\"' > @T@/bin/trv; chmod +x @T@/bin/trv" done
+# Insert lines above both quoted lines. The notes must move with them: the
+# blocking line becomes line 6, the question line line 8.
+run "printf '# Design\n\nInserted one\nInserted two\n\nWe cache briefly.\n\n- one\n- two\n\nSecond para with foo.\n' > design.md" done
+run "sleep 0.5" done
+wait 200
+run "sleep 0.5" done
+wait 200
+a11y scroll-into-view ".kd-ap-text[aria-label*='Line 6']"
+a11y scroll-into-view ".kd-ap-text[aria-label*='Line 8']"
+shot moved-before-refresh
+run "touch @T@/gate" done
+run "sleep 1.5" done
+wait 200
+run "sleep 1.5" done
+wait 200
+run "mv -f @T@/bin/trv-real @T@/bin/trv; rm -f @T@/gate" done
+expect-node ".kd-ap-text.bad"
+expect-node ".kd-ap-text.warn"
+expect-node ".ki-badge.bad"
+expect-node ".kd-ap-text[aria-label*='Line 6']"
+expect-node ".kd-ap-text[aria-label*='Line 8']"
+shot moved
