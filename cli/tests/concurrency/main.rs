@@ -79,7 +79,10 @@ fn killing_writers_mid_write_leaves_a_consistent_database() {
         let mut children: Vec<_> = (0..4)
             .map(|_| {
                 let mut c = env.cmd(&env.cwd);
-                c.args(["thread", "add", &rv, "--body-file", "-"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+                // The reply echoes the 200 KB body. Leave the pipe unread so a
+                // writer that commits before SIGKILL blocks on output instead
+                // of racing the kill while LLVM writes its profile at exit.
+                c.args(["thread", "add", &rv, "--body-file", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
                 let mut ch = c.spawn().unwrap();
                 let mut stdin = ch.stdin.take().unwrap();
                 let b = body.clone();
