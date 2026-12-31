@@ -1,5 +1,6 @@
 //! Reviews: create, resolve, list, show, refresh, close, reopen, pin, rm, open, prune.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -357,14 +358,14 @@ fn commit_files(diffs: &[FileDiff], marks: &HashMap<(String, String), String>, s
 }
 
 fn commits_payload(
-    ctx: &Ctx, row: &ReviewRow, commits: &[CommitRow], with_diff: Option<(&str, &ShowArgs)>, snapshot: Option<&GitSnapshot>,
+    ctx: &Ctx, row: &ReviewRow, commits: &[CommitRow], with_diff: Option<(&str, &ShowArgs)>, mut snapshot: Option<&mut GitSnapshot>,
 ) -> Result<Vec<Commit>> {
     let marks = viewed::marks(ctx.store.conn(), row.id)?;
     let mut out = Vec::new();
     for c in commits {
         let root = Path::new(&row.root);
-        let standard = match snapshot.and_then(|s| s.commit_diffs.get(&c.sha)) {
-            Some(d) => d.clone(),
+        let standard = match snapshot.as_deref_mut().and_then(|s| s.commit_diffs.remove(&c.sha)) {
+            Some(d) => d,
             None => ctx.git.commit_diff(root, &c.sha)?,
         };
         let files = commit_files(&standard, &marks, &c.sha);
@@ -469,14 +470,15 @@ struct GitSnapshot {
     commit_diffs: HashMap<String, Vec<FileDiff>>,
     combined: Vec<FileDiff>,
     working: Vec<FileDiff>,
-    working_full: Option<Vec<FileDiff>>,
+    working_full: Vec<FileDiff>,
 }
 
 impl GitSnapshot {
-    fn load(ctx: &Ctx, root: &Path, base: &str, head: &str, want_working_full: bool) -> Result<Self> {
+    fn refresh(ctx: &mut Ctx, row: &ReviewRow, base: &str, head: &str, args: &ShowArgs) -> Result<Self> {
+        let root = Path::new(&row.root);
         for _ in 0..3 {
-            let (_, head_sha, merge_base) = ctx.git.range_refs(root, base, head)?;
             let working_head = ctx.git.head_commit(root)?;
+            let (_, head_sha, merge_base) = ctx.git.range_refs(root, base, head)?;
             let commits = ctx.git.commits_from(root, &head_sha, merge_base.as_deref())?;
             let mut commit_diffs = HashMap::with_capacity(commits.len());
             for c in &commits {
@@ -488,16 +490,21 @@ impl GitSnapshot {
             };
             let combined = ctx.git.diff(root, DiffScope::Range(&combined_from, &head_sha), 3, None)?;
             let working = ctx.git.working_tree_diff_at(root, working_head.as_deref(), 3, None)?;
-            let working_full = if want_working_full {
-                Some(ctx.git.working_tree_diff_at(root, working_head.as_deref(), FULL_CONTEXT, None)?)
-            } else {
-                None
+            let mut git = Self {
+                head_sha, combined_from, working_head, commits, commit_diffs, combined, working, working_full: Vec::new(),
             };
-            // A commit or checkout during the reads moves HEAD; retry until the
-            // whole snapshot describes one checkout. A ref move on another branch
-            // cannot mix into these resolved SHAs and leaves this snapshot valid.
-            if ctx.git.head_commit(root)? == working_head {
-                return Ok(Self { head_sha, combined_from, working_head, commits, commit_diffs, combined, working, working_full });
+            if args.working_tree && args.full_file {
+                let selected = select_working(&git.working, args.file.as_deref());
+                if !selected.is_empty() {
+                    let file = args.file.as_ref().map(|_| &selected[0]);
+                    git.working_full = ctx.git.diff(root, git.working_scope(), FULL_CONTEXT, file)?;
+                    if selected.len() != git.working_full.len() || !selected.iter().zip(&git.working_full).all(|(a, b)| same_edits(a, b)) {
+                        continue;
+                    }
+                }
+            }
+            if refresh_git(ctx, row, Some(&git))? {
+                return Ok(git);
             }
         }
         Err(TrvError::busy(format!("repository changed while reading {base}..{head}")).hint("Run the command again."))
@@ -512,25 +519,18 @@ impl GitSnapshot {
     }
 }
 
-fn working_diff_for_show(snapshot: &GitSnapshot, args: &ShowArgs) -> Result<Vec<FileDiff>> {
-    if !args.full_file && args.file.is_none() {
-        return Ok(snapshot.working.clone());
+fn select_working<'a>(files: &'a [FileDiff], path: Option<&str>) -> &'a [FileDiff] {
+    let Some(path) = path else { return files };
+    files.iter().find(|f| f.path == path || f.old_path.as_deref() == Some(path)).map_or(&[], std::slice::from_ref)
+}
+
+// Both reads use the same immutable base. The ordered edits (including line
+// numbers) describe the result independently of hunk grouping and context.
+fn same_edits(a: &FileDiff, b: &FileDiff) -> bool {
+    fn edits(file: &FileDiff) -> impl Iterator<Item = &DiffLine> {
+        file.hunks.iter().flat_map(|h| &h.lines).filter(|l| l.kind != LineKind::Context)
     }
-    let file = match args.file.as_deref() {
-        Some(path) => match snapshot.working.iter().find(|f| f.path == path || f.old_path.as_deref() == Some(path)) {
-            Some(f) => Some(f),
-            None => return Ok(Vec::new()),
-        },
-        None => None,
-    };
-    if !args.full_file {
-        return Ok(file.into_iter().cloned().collect());
-    }
-    let full = snapshot.working_full.as_ref().ok_or_else(|| TrvError::internal("working-tree full diff was not cached"))?;
-    match file {
-        Some(f) => Ok(full.iter().filter(|x| x.path == f.path).cloned().collect()),
-        None => Ok(full.clone()),
-    }
+    a.path == b.path && a.old_path == b.old_path && a.status == b.status && edits(a).eq(edits(b))
 }
 
 pub fn show(ctx: &mut Ctx, row: ReviewRow, args: ShowArgs) -> Result<ReviewShow> {
@@ -556,11 +556,7 @@ pub fn show(ctx: &mut Ctx, row: ReviewRow, args: ShowArgs) -> Result<ReviewShow>
             }
             ReviewKind::Git => {
                 if let (Some(base), Some(head)) = (row.base.as_deref(), row.head.as_deref()) {
-                    let git = GitSnapshot::load(ctx, Path::new(&row.root), base, head, args.working_tree && args.full_file)?;
-                    refresh_git(ctx, &row, Some(&git))?;
-                    snapshot = Some(git);
-                } else {
-                    refresh_git(ctx, &row, None)?;
+                    snapshot = Some(GitSnapshot::refresh(ctx, &row, base, head, &args)?);
                 }
             }
         }
@@ -617,7 +613,7 @@ pub fn show(ctx: &mut Ctx, row: ReviewRow, args: ShowArgs) -> Result<ReviewShow>
                 (Vec::new(), Some(Vec::new()), None, Some(Vec::new()), None)
             } else {
                 let root = Path::new(&row.root);
-                let cs = commits_payload(ctx, &row, &rows, want.map(|s| (s, &args)), snapshot.as_ref())?;
+                let cs = commits_payload(ctx, &row, &rows, want.map(|s| (s, &args)), snapshot.as_mut())?;
                 let marks = viewed::marks(conn, row.id)?;
                 let (c_files, c_diff) = if let (Some(base), Some(head)) = (row.base.as_deref(), row.head.as_deref()) {
                     if args.since_last_look && let Some(seen_sha) = last_look.as_deref() {
@@ -630,10 +626,12 @@ pub fn show(ctx: &mut Ctx, row: ReviewRow, args: ShowArgs) -> Result<ReviewShow>
                         let files = commit_files(&cdiff, &marks, "");
                         let diff = args.combined.then(|| show_diff(ctx, root, scope, cdiff, &args)).transpose()?;
                         (files, diff)
-                    } else if let Some(git) = snapshot.as_ref() {
-                        let scope = git.combined_scope();
+                    } else if let Some(git) = snapshot.as_mut() {
                         let files = commit_files(&git.combined, &marks, "");
-                        let diff = args.combined.then(|| show_diff(ctx, root, scope, git.combined.clone(), &args)).transpose()?;
+                        let diff = args.combined.then(|| {
+                            let standard = std::mem::take(&mut git.combined);
+                            show_diff(ctx, root, git.combined_scope(), standard, &args)
+                        }).transpose()?;
                         (files, diff)
                     } else {
                         let scope = DiffScope::Combined(base, head);
@@ -645,9 +643,18 @@ pub fn show(ctx: &mut Ctx, row: ReviewRow, args: ShowArgs) -> Result<ReviewShow>
                 } else {
                     (Vec::new(), args.combined.then(Vec::new))
                 };
-                let (w_files, w_diff) = if let Some(git) = snapshot.as_ref() {
+                let (w_files, w_diff) = if let Some(git) = snapshot {
                     let files = commit_files(&git.working, &marks, viewed::WORKING_TREE_SHA);
-                    let diff = args.working_tree.then(|| working_diff_for_show(git, &args)).transpose()?;
+                    let diff = args.working_tree.then(|| {
+                        if args.full_file {
+                            return git.working_full;
+                        }
+                        match args.file.as_deref() {
+                            Some(path) => git.working.into_iter().find(|f| f.path == path || f.old_path.as_deref() == Some(path))
+                                .into_iter().collect(),
+                            None => git.working,
+                        }
+                    });
                     (files, diff)
                 } else {
                     let wdiff = ctx.git.working_tree_diff(root)?;
@@ -720,7 +727,9 @@ pub fn refresh(ctx: &mut Ctx, row: &ReviewRow) -> Result<ReviewRefreshed> {
     let before = max_event(ctx.store.conn(), row.id)?;
     match row.kind {
         ReviewKind::Doc => refresh_docs(ctx, row, None)?,
-        ReviewKind::Git => refresh_git(ctx, row, None)?,
+        ReviewKind::Git => {
+            refresh_git(ctx, row, None)?;
+        }
     }
     let conn = ctx.store.conn();
     Ok(ReviewRefreshed { review: row.rv(), events: events_after(conn, row.id, before)?, cursor: max_event(conn, row.id)? })
@@ -821,13 +830,15 @@ struct CombinedMove {
     outdated: bool,
 }
 
+type FullDiffs<'a> = HashMap<(DiffScope<'a>, &'a str), Cow<'a, [FileDiff]>>;
+
 fn relocate_lines<'a>(
     ctx: &Ctx,
     root: &Path,
     scope: DiffScope<'a>,
     t: &'a ThreadRow,
     file: &FileDiff,
-    full: &mut HashMap<(DiffScope<'a>, &'a str), Vec<FileDiff>>,
+    full: &mut FullDiffs<'a>,
 ) -> Result<Option<(u32, u32)>> {
     let (Some(path), Some(quote)) = (t.path.as_deref(), t.quote.as_deref()) else {
         return Ok(None);
@@ -838,15 +849,16 @@ fn relocate_lines<'a>(
     }
     let files = match full.entry((scope, path)) {
         std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-        std::collections::hash_map::Entry::Vacant(e) => e.insert(ctx.git.diff(root, scope, FULL_CONTEXT, Some(file))?),
+        std::collections::hash_map::Entry::Vacant(e) => e.insert(Cow::Owned(ctx.git.diff(root, scope, FULL_CONTEXT, Some(file))?)),
     };
     Ok(files.first().and_then(find))
 }
 
-fn refresh_git(ctx: &mut Ctx, row: &ReviewRow, snapshot: Option<&GitSnapshot>) -> Result<()> {
+/// False means a concurrent edit invalidated the plan before any writes.
+fn refresh_git(ctx: &mut Ctx, row: &ReviewRow, snapshot: Option<&GitSnapshot>) -> Result<bool> {
     let root = PathBuf::from(&row.root);
     let (Some(base), Some(head)) = (row.base.clone(), row.head.clone()) else {
-        return Ok(());
+        return Ok(true);
     };
     let own_commits;
     let new: &[CommitInfo] = match snapshot {
@@ -943,6 +955,11 @@ fn refresh_git(ctx: &mut Ctx, row: &ReviewRow, snapshot: Option<&GitSnapshot>) -
                 &cdiff_owned
             }
         };
+        if let Some(git) = snapshot {
+            for f in &git.working_full {
+                full.insert((working_scope, f.path.as_str()), Cow::Borrowed(std::slice::from_ref(f)));
+            }
+        }
         let mut wdiff_owned: Option<Vec<FileDiff>> = None;
         for t in combined_threads {
             let mut find_in = |scope, diffs: &[FileDiff]| {
@@ -981,8 +998,25 @@ fn refresh_git(ctx: &mut Ctx, row: &ReviewRow, snapshot: Option<&GitSnapshot>) -
         }
     }
 
+    if let Some(git) = snapshot {
+        // A full-context fallback may have read a later save than the
+        // ordinary diff. Discard the entire plan, including outdated flags.
+        let scope = git.working_scope();
+        if !full.is_empty() {
+            for file in &git.working {
+                if let Some(Cow::Owned(read)) = full.get(&(scope, file.path.as_str()))
+                    && !read.first().is_some_and(|f| same_edits(file, f))
+                {
+                    return Ok(false);
+                }
+            }
+        }
+        if ctx.git.head_commit(&root)? != git.working_head {
+            return Ok(false);
+        }
+    }
     if !commits_changed && combined_moves.is_empty() {
-        return Ok(());
+        return Ok(true);
     }
 
     let now = ctx.now();
@@ -1038,7 +1072,8 @@ fn refresh_git(ctx: &mut Ctx, row: &ReviewRow, snapshot: Option<&GitSnapshot>) -
             insert_event(tx, id, EventKind::ViewedChanged, None, now)?;
         }
         touch_review(tx, id, now)
-    })
+    })?;
+    Ok(true)
 }
 
 // ---------- lifecycle ----------

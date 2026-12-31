@@ -2255,7 +2255,6 @@ dependencies = [
 name = "trv-core"
 version = "0.2.0"
 dependencies = [
- "libc",
  "notify",
  "process-wrap",
  "pulldown-cmark",

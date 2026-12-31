@@ -81,13 +81,7 @@ local function watch(cx: WindowCx, s: State, generation: number, result: any)
 		end)
 end
 
-local function replace(cx: WindowCx, s: State, generation: number, result: any, usedStatus: boolean?)
-	if usedStatus == false and result.has_old then
-		s.old = true
-		clear(cx, s)
-		refresh(cx, s)
-		return
-	end
+local function replace(cx: WindowCx, s: State, generation: number, result: any)
 	local ok, applied = pcall(function()
 		return cx.git:annotate(s.pane, { repo = s.repo, source = s.source, notes = result.notes, files = result.files })
 	end)
@@ -104,7 +98,31 @@ local function replace(cx: WindowCx, s: State, generation: number, result: any, 
 	watch(cx, s, generation, result)
 end
 
-local function read(cx: WindowCx, s: State, generation: number, blocked: { [string]: boolean }?, tip: string?, base: string?, usedStatus: boolean?)
+type Blocked = { [string]: boolean }
+
+local function withStatus(cx: WindowCx, s: State, generation: number, done: (WindowCx, Blocked) -> ())
+	cx.git:status(s.repo):next(function(status, err, fresh)
+		if not fresh or not current(fresh, s, generation) then
+			return
+		end
+		if err or not status then
+			retry(s, generation)
+			return
+		end
+		local blocked: Blocked = {}
+		for _, group in { status.staged, status.conflicts } do
+			for _, file in group do
+				blocked[file.path] = true
+				if type(file.old_path) == "string" then
+					blocked[file.old_path] = true
+				end
+			end
+		end
+		done(fresh, blocked)
+	end)
+end
+
+local function read(cx: WindowCx, s: State, generation: number, blocked: Blocked?, tip: string?, base: string?)
 	cx.hosts:send("local", { op = "native", repo = s.repo, source = s.source, blocked = blocked, tip = tip }, { timeout_ms = 60000 })
 		:next(function(result, err, nextCx)
 			if not nextCx or not current(nextCx, s, generation) then
@@ -119,8 +137,29 @@ local function read(cx: WindowCx, s: State, generation: number, blocked: { [stri
 				end
 				return
 			end
+			if result.has_old and s.source.kind == "worktree" then
+				s.old = true
+				if not blocked then
+					-- A store-only change added the first old note. Keep the
+					-- current annotations until we have checked the index.
+					refresh(nextCx, s)
+					return
+				end
+				-- Staging can race the host read. Rebuild badges as well as
+				-- notes if a previously visible old path became blocked.
+				withStatus(nextCx, s, generation, function(fresh, now)
+					for _, note in result.notes do
+						if note.side == "old" and now[note.path] then
+							refresh(fresh, s)
+							return
+						end
+					end
+					replace(fresh, s, generation, result)
+				end)
+				return
+			end
 			if not tip or #result.notes == 0 then
-				replace(nextCx, s, generation, result, usedStatus)
+				replace(nextCx, s, generation, result)
 				return
 			end
 			-- A ref can move while trv reads the diff. Check both ends again
@@ -136,7 +175,7 @@ local function read(cx: WindowCx, s: State, generation: number, blocked: { [stri
 					return
 				end
 				result.tip, result.base = tip, base
-				replace(fresh, s, generation, result, usedStatus)
+				replace(fresh, s, generation, result)
 			end)
 		end)
 end
@@ -171,38 +210,18 @@ refresh = function(cx: WindowCx, s: State, gitChanged: boolean?)
 				if err then
 					retry(s, generation)
 				elseif tip then
-					read(fresh, s, generation, nil, tip, base, true)
+					read(fresh, s, generation, nil, tip, base)
 				end
 			end)
 			return
-		elseif s.source.kind ~= "worktree" then
-			read(nextCx, s, generation, nil, nil, nil, true)
-			return
-		end
-		if s.old == false then
-			read(nextCx, s, generation, nil, nil, nil, false)
+		elseif s.source.kind ~= "worktree" or s.old == false then
+			read(nextCx, s, generation, nil, nil, nil)
 			return
 		end
 		-- trv compares HEAD to disk; the native unstaged old side is the
 		-- index. They agree only for paths with nothing staged.
-		nextCx.git:status(s.repo):next(function(status, err, fresh)
-			if not fresh or not current(fresh, s, generation) then
-				return
-			end
-			if err or not status then
-				retry(s, generation)
-				return
-			end
-			local blocked: { [string]: boolean } = {}
-			for _, group in { status.staged, status.conflicts } do
-				for _, file in group do
-					blocked[file.path] = true
-					if type(file.old_path) == "string" then
-						blocked[file.old_path] = true
-					end
-				end
-			end
-			read(fresh, s, generation, blocked, nil, nil, true)
+		withStatus(nextCx, s, generation, function(fresh, blocked)
+			read(fresh, s, generation, blocked, nil, nil)
 		end)
 	end)
 end

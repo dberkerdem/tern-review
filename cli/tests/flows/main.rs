@@ -148,26 +148,30 @@ fn git_on_path() -> std::path::PathBuf {
 }
 
 #[cfg(unix)]
-fn trigger_during_refresh_log(env: &mut Env, repo: &std::path::Path, kind: &str) {
+fn trigger_during_refresh(env: &mut Env, repo: &std::path::Path, pattern: &str, mutation: &str) {
     use std::os::unix::fs::PermissionsExt;
     let bin = env.root().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let marker = env.root().join("triggered");
     let real = git_on_path();
-    let mutation = match kind {
-        "commit" => format!(
-            "cd '{}' && printf 'late\\n' > late.txt && '{}' add late.txt && '{}' -c user.name=t -c user.email=t@example.com commit -qm late",
-            repo.display(), real.display(), real.display()
-        ),
-        "checkout" => format!("cd '{}' && '{}' checkout -q other", repo.display(), real.display()),
-        other => panic!("unknown trigger {other}"),
-    };
     let script = bin.join("git");
     std::fs::write(
         &script,
         format!(
-            "#!/bin/sh\n'{}' \"$@\"\nrc=$?\nif [ \"$rc\" -eq 0 ] && [ ! -f '{}' ]; then\n  case \" $* \" in\n    *\" log \"*)\n      case \" $* \" in\n        *--reverse*)\n          touch '{}'\n          {}\n          ;;\n      esac\n      ;;\n  esac\nfi\nexit $rc\n",
-            real.display(), marker.display(), marker.display(), mutation
+            r#"#!/bin/sh
+set -e
+git='{real}'
+"$git" "$@"
+case " $* " in
+  {pattern})
+    if [ ! -e '{marker}' ]; then
+      touch '{marker}'
+      cd '{root}'
+      {mutation}
+    fi ;;
+esac
+"#,
+            real = real.display(), marker = marker.display(), root = repo.display()
         ),
     )
     .unwrap();
@@ -178,15 +182,19 @@ fn trigger_during_refresh_log(env: &mut Env, repo: &std::path::Path, kind: &str)
 #[cfg(unix)]
 #[test]
 fn a_commit_during_refresh_uses_one_snapshot() {
-    let mut env = Env::new();
-    let (repo, rv) = code_repo(&env);
-    trigger_during_refresh_log(&mut env, &repo, "commit");
-    let s = env.trv(&["review", "show", &rv, "--refresh", "--combined"]).ok();
-    assert!(repo.join("late.txt").is_file(), "the trigger commit must have landed");
-    assert_eq!(s["commits"].as_array().unwrap().len(), 3);
-    let combined: Vec<&str> = s["combined_files"].as_array().unwrap().iter().map(|f| f["path"].as_str().unwrap()).collect();
-    assert!(combined.contains(&"late.txt"), "{combined:?}");
-    assert!(s["working_files"].as_array().unwrap().is_empty(), "the late commit is not an uncommitted change");
+    for pattern in [r#"*" merge-base "*"#, r#"*" log "*--reverse*"#] {
+        let mut env = Env::new();
+        let (repo, rv) = code_repo(&env);
+        trigger_during_refresh(
+            &mut env, &repo, pattern,
+            r#"echo late >late.txt && "$git" add late.txt && "$git" -c user.name=t -c user.email=t@example.com commit -qm late"#,
+        );
+        let s = env.trv(&["review", "show", &rv, "--refresh", "--combined"]).ok();
+        assert!(repo.join("late.txt").is_file(), "the trigger commit must have landed");
+        assert_eq!(s["commits"].as_array().unwrap().len(), 3);
+        assert!(s["combined_files"].as_array().unwrap().iter().any(|f| f["path"] == "late.txt"));
+        assert!(s["working_files"].as_array().unwrap().is_empty(), "the late commit is not an uncommitted change");
+    }
 }
 
 #[cfg(unix)]
@@ -198,7 +206,7 @@ fn a_checkout_during_refresh_uses_one_snapshot() {
     env.git(&repo, &["checkout", "-qb", "other"]);
     env.commit(&repo, "other.txt", "other\n", "other");
     env.git(&repo, &["checkout", "-q", "feature"]);
-    trigger_during_refresh_log(&mut env, &repo, "checkout");
+    trigger_during_refresh(&mut env, &repo, r#"*" log "*--reverse*"#, r#""$git" checkout -q other"#);
     let s = env.trv(&["review", "show", &rv, "--refresh", "--working-tree"]).ok();
     assert_eq!(env.git(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]), "other", "the trigger checkout must have landed");
     assert_eq!(s["commits"].as_array().unwrap().len(), 2);
@@ -444,6 +452,53 @@ fn full_file_diff_keeps_file_lists_stats_and_viewed_marks() {
     let marks = env.trv(&["viewed", "list", &rv]).ok();
     assert_eq!(marks["marks"].as_array().unwrap().len(), 3);
     assert!(marks["marks"].as_array().unwrap().iter().all(|m| m["viewed"] == true));
+}
+
+#[cfg(unix)]
+#[test]
+fn refresh_save_between_working_reads_keeps_the_anchor_and_diff_together() {
+    let before_full = r#"*" ls-files "*"#;
+    for (pattern, scope, expected_line) in [
+        (before_full, &[][..], 1),
+        (before_full, &["--full-file"], 1),
+        (before_full, &["--full-file", "--file", "work.txt"], 1),
+        // Once both diffs are in memory, relocation must not read the file again.
+        ("*-U999999*", &["--full-file"], 21),
+    ] {
+        let mut env = Env::new();
+        let (repo, rv, _) = full_file_repo(&env);
+        env.trv(&[
+            "thread", "add", &rv, "--working-tree", "--full-file", "--file", "work.txt", "--side", "new", "--lines", "21-21", "--body",
+            "context",
+        ])
+        .ok();
+        trigger_during_refresh(&mut env, &repo, pattern, "tail -n +21 work.txt >saved && mv saved work.txt");
+        let mut args = vec!["review", "show", &rv, "--refresh", "--working-tree"];
+        args.extend_from_slice(scope);
+        let show = env.trv(&args).ok();
+        assert!(env.root().join("triggered").exists());
+        let anchor = &show["threads"][0]["anchor"];
+        assert_eq!(anchor["line_start"], expected_line);
+        let file = show["working_diff"].as_array().unwrap().iter().find(|f| f["path"] == "work.txt").unwrap();
+        let line = file["hunks"][0]["lines"].as_array().unwrap().iter()
+            .find(|l| l["new"] == anchor["line_start"]).expect("the note must point into the returned diff");
+        assert_eq!(line["text"], anchor["quote"]);
+        assert_eq!(env.trv(&["review", "show", &rv]).ok()["threads"][0]["anchor"], *anchor);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn refresh_full_file_limits_the_read_to_both_names_of_a_rename() {
+    let mut env = Env::new();
+    let (repo, rv, _) = full_file_repo(&env);
+    env.git(&repo, &["mv", "work.txt", "renamed.txt"]);
+    trigger_during_refresh(&mut env, &repo, "*-U999999*", r#"echo "$*" >.git/full-args"#);
+    let s = env.trv(&["review", "show", &rv, "--refresh", "--working-tree", "--full-file", "--file", "work.txt"]).ok();
+    assert_eq!(s["working_diff"][0]["path"], "renamed.txt");
+    assert_eq!(s["working_diff"][0]["old_path"], "work.txt");
+    let args = std::fs::read_to_string(repo.join(".git/full-args")).unwrap();
+    assert!(args.trim().ends_with("-- work.txt renamed.txt"), "{args}");
 }
 
 #[test]
