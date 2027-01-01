@@ -93,7 +93,7 @@ pub fn run(program: &str, args: &[&str], cwd: Option<&Path>, stdin: Option<&[u8]
             }
             Ok(None) => {
                 thread::sleep(sleep);
-                sleep = (sleep * 2).min(Duration::from_millis(20));
+                sleep = (sleep * 2).min(Duration::from_millis(2));
             }
             Err(e) => return Err(TrvError::internal(format!("waiting for '{program}': {e}"))),
         }
