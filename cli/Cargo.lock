@@ -2218,7 +2218,7 @@ checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
 
 [[package]]
 name = "trv-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "assert_cmd",
  "clap",
@@ -2234,7 +2234,7 @@ dependencies = [
 
 [[package]]
 name = "trv-config"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde_json",
  "toml_edit",
@@ -2243,7 +2243,7 @@ dependencies = [
 
 [[package]]
 name = "trv-contract"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "clap",
  "schemars",
@@ -2253,7 +2253,7 @@ dependencies = [
 
 [[package]]
 name = "trv-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "notify",
  "process-wrap",
@@ -2269,7 +2269,7 @@ dependencies = [
 
 [[package]]
 name = "trv-store"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "rusqlite",
  "trv-contract",

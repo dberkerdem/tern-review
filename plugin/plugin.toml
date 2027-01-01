@@ -1,7 +1,7 @@
 schema = 1
 id = "tern-review"
 name = "Review"
-version = "0.2.0"
+version = "0.3.0"
 min_tern_version = "1.0.8"
 description = "Review documents and code with agents: inline threads, rounds, and asks."
 icon = "mark"
